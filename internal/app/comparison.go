@@ -292,7 +292,7 @@ func (v *Viewer) cursorIdle(now time.Time) bool {
 }
 
 func (v *Viewer) updateCursorShape(now time.Time, mouseX, mouseY int, imageRect stdimage.Rectangle, imageReady bool) {
-	if v.cursorIdle(now) {
+	if v.cursorIdle(now) && !(v.shouldShowThumbnails(now, mouseX, mouseY) && v.pointerOnThumbnailStrip(mouseX, mouseY)) {
 		ebiten.SetCursorMode(ebiten.CursorModeHidden)
 		ebiten.SetCursorShape(ebiten.CursorShapeDefault)
 		return

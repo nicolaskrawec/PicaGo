@@ -701,7 +701,14 @@ func (v *Viewer) shouldShowThumbnails(now time.Time, mouseX, mouseY int) bool {
 		mouseY >= maxInt(0, v.windowHeight-thumbnailRevealDistance) && mouseY < v.windowHeight &&
 		!pointInBottomLeftCorner(mouseX, mouseY, v.windowHeight, cornerCommandTolerance) &&
 		!pointInBottomRightCorner(mouseX, mouseY, v.windowWidth, v.windowHeight, cornerCommandTolerance) &&
-		!v.cursorIdle(now)
+		(!v.cursorIdle(now) || v.pointerOnThumbnailStrip(mouseX, mouseY))
+}
+
+// pointerOnThumbnailStrip reports whether the pointer rests on the shown
+// thumbnail strip. The strip and the cursor then stay visible while the
+// mouse is still, so the user can look at the thumbnails before choosing.
+func (v *Viewer) pointerOnThumbnailStrip(x, y int) bool {
+	return v.thumbnailOpacity > 0 && pointInRect(x, y, thumbnailFrameRect(v.windowWidth, v.windowHeight, 1))
 }
 
 func (v *Viewer) thumbnailsDisabled() bool {

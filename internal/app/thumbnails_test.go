@@ -259,6 +259,32 @@ func TestThumbnailAnimationStopsAfterDuration(t *testing.T) {
 	}
 }
 
+func TestThumbnailStripStaysVisibleWhileThePointerRestsOnIt(t *testing.T) {
+	now := time.Now()
+	v := Viewer{
+		imageA:               &imagedata.LoadedImage{},
+		windowWidth:          1000,
+		windowHeight:         700,
+		lastCursorActivityAt: now,
+		thumbnailOpacity:     1,
+	}
+	idle := now.Add(cursorIdleDelay)
+	if !v.shouldShowThumbnails(idle, 500, 690) {
+		t.Fatal("idle pointer on the strip hid the thumbnails")
+	}
+	stripTop := thumbnailFrameRect(1000, 700, 1).Min.Y
+	if v.shouldShowThumbnails(idle, 500, stripTop-1) {
+		t.Fatal("idle pointer above the strip kept the thumbnails visible")
+	}
+	if v.shouldShowThumbnails(idle, 999, 699) {
+		t.Fatal("idle pointer in the bottom-right corner kept the thumbnails visible")
+	}
+	v.thumbnailOpacity = 0
+	if v.shouldShowThumbnails(idle, 500, 690) {
+		t.Fatal("idle pointer revealed hidden thumbnails")
+	}
+}
+
 func TestThumbnailsShowOnlyNearBottomWhileCursorIsActive(t *testing.T) {
 	now := time.Now()
 	v := Viewer{
