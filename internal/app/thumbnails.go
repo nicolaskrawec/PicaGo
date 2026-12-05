@@ -358,6 +358,22 @@ func (v *Viewer) ensureVisibleThumbnails() {
 	}
 }
 
+// visibleThumbnailsMissing reports whether a thumbnail the strip can show
+// (within thumbnailMaxRadius of the current image) is neither loaded nor
+// known to have failed.
+func (v *Viewer) visibleThumbnailsMissing() bool {
+	paths := v.wantedThumbnailPaths()
+	// wantedThumbnailPaths is ordered by distance: current, then one on each
+	// side per step.
+	visible := min(len(paths), 1+2*thumbnailMaxRadius)
+	for _, path := range paths[:visible] {
+		if v.thumbnailCache[path] == nil && !v.thumbnailFailed[path] {
+			return true
+		}
+	}
+	return false
+}
+
 func (v *Viewer) pruneThumbnailCache(paths []string) {
 	wanted := make(map[string]struct{}, len(paths))
 	for _, path := range paths {

@@ -23,8 +23,10 @@ func (v *Viewer) Update() error {
 	v.collectPrefetchedImages()
 	v.collectThumbnails()
 	v.promotePendingHighResImages()
-	v.prefetchAdjacentImages()
+	// Thumbnails first: they are cheap and visible, while prefetching only
+	// prepares the next arrow press.
 	v.ensureVisibleThumbnails()
+	v.prefetchAdjacentImages()
 	v.updateThumbnailAnimation(now)
 	v.imageA.UpdateAnimation(now)
 	v.imageB.UpdateAnimation(now)

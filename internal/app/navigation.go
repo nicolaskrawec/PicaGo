@@ -374,6 +374,12 @@ func (v *Viewer) startPrefetch(path string) {
 	if _, ok := v.prefetchedImages[path]; ok || v.prefetchInFlight[path] || v.prefetchFailed[path] {
 		return
 	}
+	// A neighbour preview costs a few hundred milliseconds; a thumbnail a few
+	// milliseconds. While visible thumbnails are missing, prefetching keeps to
+	// one decoder so the strip fills without waiting for it.
+	if len(v.prefetchInFlight) >= 1 && v.visibleThumbnailsMissing() {
+		return
+	}
 	if !v.tryBackgroundDecode() {
 		return
 	}
