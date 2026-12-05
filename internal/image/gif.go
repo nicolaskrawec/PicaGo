@@ -29,7 +29,9 @@ func decodeGIF(reader io.Reader, fileName, filePath string, options decodeOption
 		return nil, ErrTooManyPixels
 	}
 
-	frames := composeGIFFrames(decoded)
+	// For a preview, each composed frame is scaled down immediately, so the
+	// full-size frames never coexist in memory.
+	frames := composeGIFFrames(decoded, maxDimension)
 	delays := make([]time.Duration, len(frames))
 	for i := range delays {
 		delay := time.Duration(decoded.Delay[i]) * 10 * time.Millisecond
@@ -42,15 +44,13 @@ func decodeGIF(reader io.Reader, fileName, filePath string, options decodeOption
 	result := &DecodedImage{
 		FileName: fileName, FilePath: filePath, DecodeMethod: "image/gif",
 		Width: width, Height: height, HasTransparency: true, EXIF: exif,
-		Image: frames[0], AnimationFrames: frames,
-		AnimationDelays: delays, AnimationLoopCount: decoded.LoopCount,
+		Image: frames[0], AnimationDelays: delays, AnimationLoopCount: decoded.LoopCount,
 	}
 	if maxDimension > 0 {
-		result.AnimationPreviewFrames = make([]image.Image, len(frames))
-		for i, frame := range frames {
-			result.AnimationPreviewFrames[i] = makePreview(frame, maxDimension)
-		}
-		result.Preview = result.AnimationPreviewFrames[0]
+		result.AnimationPreviewFrames = frames
+		result.Preview = frames[0]
+	} else {
+		result.AnimationFrames = frames
 	}
 	return result, nil
 }
@@ -76,7 +76,10 @@ func decodeGIFFirstFrame(reader io.Reader, fileName, filePath string, options de
 	return result, nil
 }
 
-func composeGIFFrames(source *gif.GIF) []image.Image {
+// composeGIFFrames applies each frame's disposal and returns a snapshot of
+// the canvas per frame. With maxDimension > 0 the snapshots are scaled to fit
+// it; otherwise they are full-size copies.
+func composeGIFFrames(source *gif.GIF, maxDimension int) []image.Image {
 	bounds := image.Rect(0, 0, source.Config.Width, source.Config.Height)
 	canvas := image.NewRGBA(bounds)
 	frames := make([]image.Image, len(source.Image))
@@ -87,7 +90,11 @@ func composeGIFFrames(source *gif.GIF) []image.Image {
 			previous = cloneRGBA(canvas)
 		}
 		draw.Draw(canvas, frame.Bounds(), frame, frame.Bounds().Min, draw.Over)
-		frames[i] = cloneRGBA(canvas)
+		if maxDimension > 0 && max(source.Config.Width, source.Config.Height) > maxDimension {
+			frames[i] = makePreview(canvas, maxDimension)
+		} else {
+			frames[i] = cloneRGBA(canvas)
+		}
 
 		switch gifDisposal(source, i) {
 		case gif.DisposalBackground:

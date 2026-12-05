@@ -3,12 +3,15 @@ package app
 import (
 	"context"
 	"io/fs"
+	"os"
 	"path/filepath"
 	"reflect"
 	"strings"
 	"testing"
 	"testing/fstest"
 	"time"
+
+	imagedata "github.com/nicolaskrawec/PicaGo/internal/image"
 )
 
 func TestSortNavigationImages(t *testing.T) {
@@ -203,5 +206,33 @@ func waitForNavigationScan(t *testing.T, v *Viewer) {
 		v.collectNavigationScan()
 	case <-time.After(5 * time.Second):
 		t.Fatal("navigation scan did not complete")
+	}
+}
+
+func TestArrowPressedWhileListingFolderIsApplied(t *testing.T) {
+	dir := t.TempDir()
+	for _, name := range []string{"a.jpg", "b.jpg", "c.jpg"} {
+		if err := os.WriteFile(filepath.Join(dir, name), nil, 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	v := Viewer{
+		imageA:           &imagedata.LoadedImage{FilePath: filepath.Join(dir, "a.jpg")},
+		imageLoadResults: make(chan asyncImageResult, 1),
+		decodeSlots:      make(chan struct{}, 1),
+	}
+	if err := v.loadAdjacentImage(1); err != nil {
+		t.Fatal(err)
+	}
+	if v.pendingImageLoadAID != 0 {
+		t.Fatal("navigated before the folder was listed")
+	}
+	deadline := time.Now().Add(5 * time.Second)
+	for v.navigationScanResults != nil && time.Now().Before(deadline) {
+		v.collectNavigationScan()
+		time.Sleep(time.Millisecond)
+	}
+	if v.loadingImageName != "b.jpg" {
+		t.Fatalf("loading %q after listing, want b.jpg", v.loadingImageName)
 	}
 }

@@ -114,7 +114,7 @@ func sortNavigationImages(images []navigationImage, mode imageSortMode) {
 				return left.captureTime.Before(right.captureTime)
 			}
 		case imageSortByNameDescending:
-			return left.name > right.name
+			return compareNatural(left.name, right.name) > 0
 		case imageSortByModificationDateAscending:
 			if !left.modifiedTime.Equal(right.modifiedTime) {
 				return left.modifiedTime.Before(right.modifiedTime)
@@ -132,7 +132,7 @@ func sortNavigationImages(images []navigationImage, mode imageSortMode) {
 				return left.createdTime.After(right.createdTime)
 			}
 		}
-		return left.name < right.name
+		return compareNatural(left.name, right.name) < 0
 	})
 }
 
@@ -178,6 +178,12 @@ func (v *Viewer) loadAdjacentImage(step int) error {
 
 	nextIndex := currentIndex + step
 	if currentIndex < 0 || nextIndex < 0 || nextIndex >= len(images) {
+		if v.navigationScanResults != nil {
+			// The folder is still being listed (only the opened image is
+			// known yet). Apply the key press once the listing arrives
+			// instead of silently ignoring it.
+			v.pendingNavigationStep += step
+		}
 		return nil
 	}
 
@@ -238,29 +244,42 @@ func (v *Viewer) loadNavigationImage(nextPath string) {
 	}
 }
 
-func (v *Viewer) setDroppedFolderNavigation(fsys fs.FS, dir string) []string {
-	v.cancelNavigationScan()
+// openDroppedFolder lists a dropped folder in the background and opens its
+// first image once the listing is ready. Reading a large or network folder
+// on the main thread would freeze the window.
+func (v *Viewer) openDroppedFolder(fsys fs.FS, dir string, animate bool) {
 	mode := v.currentImageSortMode(dir)
+	// Date sorts read file metadata, and capture-date sorting opens every
+	// file. List by name first so the first image appears quickly; the
+	// configured order is applied by a second scan.
 	initialMode := mode
 	if mode != imageSortByNameAscending && mode != imageSortByNameDescending {
 		initialMode = imageSortByNameAscending
 	}
-	images, err := scanNavigationImages(context.Background(), fsys, dir, initialMode)
-	if err != nil {
-		v.clearDroppedFolderNavigation()
-		return nil
-	}
 	v.navigationDirectory = dir
-	v.navigationImages = images
+	v.navigationImages = nil
 	v.navigationFS = fsys
-	if mode != initialMode {
-		v.startNavigationScan(fsys, dir, mode)
+	v.startNavigationScan(fsys, dir, initialMode)
+	v.droppedFolderOpen = &droppedFolderOpenRequest{
+		results: v.navigationScanResults, fsys: fsys, dir: dir, mode: mode, initialMode: initialMode, animate: animate,
 	}
-	return v.navigationImages
+}
+
+// droppedFolderOpenRequest remembers which scan must open the first image of
+// a dropped folder. Any newer scan (another drop or another folder) replaces
+// the scan channel, and the request is then ignored.
+type droppedFolderOpenRequest struct {
+	results     chan navigationScanResult
+	fsys        fs.FS
+	dir         string
+	mode        imageSortMode
+	initialMode imageSortMode
+	animate     bool
 }
 
 func (v *Viewer) clearDroppedFolderNavigation() {
 	v.cancelNavigationScan()
+	v.droppedFolderOpen = nil
 	v.navigationFS = nil
 	v.navigationDirectory = ""
 	v.navigationImages = nil
@@ -451,6 +470,7 @@ type navigationScanResult struct {
 }
 
 func (v *Viewer) cancelNavigationScan() {
+	v.pendingNavigationStep = 0
 	if v.navigationScanCancel != nil {
 		v.navigationScanCancel()
 	}
@@ -475,14 +495,37 @@ func (v *Viewer) startNavigationScan(fsys fs.FS, dir string, mode imageSortMode)
 }
 
 func (v *Viewer) collectNavigationScan() {
+	request := v.droppedFolderOpen
+	if request != nil && request.results != v.navigationScanResults {
+		// A newer scan superseded the dropped folder before it was listed.
+		v.droppedFolderOpen = nil
+		request = nil
+	}
 	select {
 	case result := <-v.navigationScanResults:
+		pendingStep := v.pendingNavigationStep
 		v.cancelNavigationScan()
+		if request != nil {
+			v.droppedFolderOpen = nil
+		}
 		if result.err != nil {
+			if request != nil {
+				v.clearDroppedFolderNavigation()
+			}
 			return
 		}
 		v.navigationImages = result.images
 		v.stopThumbnailAnimation()
+		if request != nil && len(result.images) > 0 {
+			v.startAsyncImageFSLoad(request.fsys, result.images[0], asyncImageSlotA, true, request.animate)
+			if request.mode != request.initialMode {
+				v.startNavigationScan(request.fsys, request.dir, request.mode)
+			}
+			return
+		}
+		if pendingStep != 0 {
+			_ = v.loadAdjacentImage(pendingStep)
+		}
 	default:
 	}
 }

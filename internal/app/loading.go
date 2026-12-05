@@ -169,7 +169,9 @@ func (v *Viewer) needsHigherResolution(slot asyncImageSlot, loaded *imagedata.Lo
 	if zoom <= 0 {
 		return false
 	}
-	scale := zoom
+	// Logical zoom times the device scale gives display pixels per image
+	// pixel, which is what the texture must cover.
+	scale := zoom * v.deviceScale()
 	if slot == asyncImageSlotB && base != loaded {
 		// B is fitted into A's rectangle (see render.compareRectForView).
 		scale *= math.Min(float64(base.Width)/float64(loaded.Width), float64(base.Height)/float64(loaded.Height))
@@ -259,6 +261,9 @@ func (v *Viewer) collectHighResolutionImages() {
 	}
 }
 
+// previewDimension is the longest side, in physical pixels, of a preview
+// that fills the window. On a high-density display that is the logical
+// window size times the device scale.
 func (v *Viewer) previewDimension() int {
 	dimension := v.windowWidth
 	if v.windowHeight > dimension {
@@ -267,7 +272,7 @@ func (v *Viewer) previewDimension() int {
 	if dimension < 1 {
 		return 1920
 	}
-	return dimension
+	return int(math.Ceil(float64(dimension) * v.deviceScale()))
 }
 
 func (v *Viewer) collectPrefetchedImages() {

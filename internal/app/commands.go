@@ -44,7 +44,7 @@ func (v *Viewer) Update() error {
 	}
 
 	if dropped := ebiten.DroppedFiles(); dropped != nil {
-		mouseX, _ := ebiten.CursorPosition()
+		mouseX, _ := v.cursorPosition()
 		dropSlot := v.imageDropSlot(mouseX)
 		animateImageA := v.imageA == nil
 		var droppedImages []string
@@ -87,10 +87,7 @@ func (v *Viewer) Update() error {
 				v.startAsyncImageFSLoad(dropped, firstDroppedImage, asyncImageSlotB, false, false)
 			}
 		} else if droppedFolder != "" {
-			images := v.setDroppedFolderNavigation(dropped, droppedFolder)
-			if len(images) > 0 {
-				v.startAsyncImageFSLoad(dropped, images[0], asyncImageSlotA, true, animateImageA)
-			}
+			v.openDroppedFolder(dropped, droppedFolder, animateImageA)
 		}
 	}
 
@@ -109,7 +106,7 @@ func (v *Viewer) Update() error {
 	// On AZERTY, the physical key labelled Z can be reported as KeyW by
 	// Ebiten/GLFW (the key constants follow the US layout).
 	if inpututil.IsKeyJustPressed(ebiten.KeyZ) || inpututil.IsKeyJustPressed(ebiten.KeyW) {
-		zoomMouseX, zoomMouseY := ebiten.CursorPosition()
+		zoomMouseX, zoomMouseY := v.cursorPosition()
 		v.toggleZoom100Fit(float64(zoomMouseX), float64(zoomMouseY))
 	}
 	if inpututil.IsKeyJustPressed(ebiten.KeyP) {
@@ -171,7 +168,7 @@ func (v *Viewer) Update() error {
 	if !rightMousePressed {
 		v.rightMouseDown = false
 	}
-	mouseX, mouseY := ebiten.CursorPosition()
+	mouseX, mouseY := v.cursorPosition()
 	mouseMoved := false
 	if v.idleMouseTracked {
 		mouseMoved = mouseX != v.idleMouseX || mouseY != v.idleMouseY
@@ -503,7 +500,7 @@ func (v *Viewer) updateZoomKeyRepeat(now time.Time) {
 		return
 	}
 
-	if v.zoomKeyStopAt100 && v.targetView.Zoom == 1 {
+	if v.zoomKeyStopAt100 && math.Abs(v.targetView.Zoom-v.unitZoom()) < 1e-9 {
 		v.zoomKeyRepeatAt = now.Add(zoomKeyRepeatInterval)
 		return
 	}
