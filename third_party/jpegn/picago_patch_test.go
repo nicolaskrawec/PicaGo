@@ -2,6 +2,10 @@ package jpegn
 
 import (
 	"bytes"
+	"image"
+	"image/color"
+	stdjpeg "image/jpeg"
+	"io"
 	"testing"
 )
 
@@ -73,5 +77,46 @@ func TestUpsample422DoublesEachSample(t *testing.T) {
 		if c.width != 2*w || c.height != h {
 			t.Fatalf("size %dx%d", c.width, c.height)
 		}
+	}
+}
+
+// countingReader counts the bytes read from it.
+type countingReader struct {
+	r io.Reader
+	n int
+}
+
+func (c *countingReader) Read(p []byte) (int, error) {
+	n, err := c.r.Read(p)
+	c.n += n
+	return n, err
+}
+
+func TestDecodeConfigSkipsLargeMetadataWithoutReadingTheImage(t *testing.T) {
+	var encoded bytes.Buffer
+	img := image.NewRGBA(image.Rect(0, 0, 640, 480))
+	for i := range img.Pix {
+		img.Pix[i] = byte(i * 31)
+	}
+	if err := stdjpeg.Encode(&encoded, img, &stdjpeg.Options{Quality: 100}); err != nil {
+		t.Fatal(err)
+	}
+	// A 40 KB EXIF segment pushes the frame header past the 16 KB prefix,
+	// like a camera that embeds a thumbnail.
+	exif := append([]byte{0xFF, 0xE1, 0, 0}, []byte("Exif\x00\x00")...)
+	exif = append(exif, make([]byte, 40000)...)
+	exif[2], exif[3] = byte((len(exif)-2)>>8), byte(len(exif)-2)
+	data := append(append(append([]byte{}, encoded.Bytes()[:2]...), exif...), encoded.Bytes()[2:]...)
+
+	reader := &countingReader{r: bytes.NewReader(data)}
+	config, err := DecodeConfig(reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if config.Width != 640 || config.Height != 480 || config.ColorModel != color.YCbCrModel {
+		t.Fatalf("config = %dx%d %v", config.Width, config.Height, config.ColorModel)
+	}
+	if reader.n >= len(data) {
+		t.Fatalf("read %d of %d bytes: the whole file was read", reader.n, len(data))
 	}
 }

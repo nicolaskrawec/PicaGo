@@ -10,7 +10,13 @@ Changes from v0.6.1:
 - `decoder.go`: `transform` (EXIF rotation and flipping) moves whole pixels as
   32-bit words and walks 64x64 tiles for 90/270 degree rotations, instead of
   copying 4 bytes per pixel with a switch inside the loop.
-- `picago_patch_test.go`: checks both against the original algorithms.
+- `jpegn.go`: when the frame header lies past the 16 KB prefix read by
+  `DecodeConfig` (camera EXIF data with an embedded thumbnail often takes
+  more), `headersUpToFrame` walks the segments and skips metadata payloads
+  instead of reading the whole file. `image.DecodeConfig` uses it for every
+  JPEG that PicaGo opens.
+- `picago_patch_test.go`: checks these changes, the first two against the
+  original algorithms.
 
 The upstream tests and test images are not copied. Full-resolution decoding of
 24-megapixel Sony photos went from about 245 ms to 186 ms.

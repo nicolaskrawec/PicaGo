@@ -171,3 +171,30 @@ func TestPreviewKeepsFullSizeWhenJPEGCannotShrinkCheaply(t *testing.T) {
 		}
 	}
 }
+
+func TestOrientRGBAMatchesGenericOrientation(t *testing.T) {
+	rgba := stdimage.NewRGBA(stdimage.Rect(0, 0, 7, 4))
+	for i := range rgba.Pix {
+		rgba.Pix[i] = byte(i*37 + 11)
+	}
+	for i := 3; i < len(rgba.Pix); i += 4 {
+		rgba.Pix[i] = 255
+	}
+	// An NRGBA copy takes the generic path through At and Set.
+	nrgba := stdimage.NewNRGBA(rgba.Bounds())
+	copy(nrgba.Pix, rgba.Pix)
+	for orientation := 2; orientation <= 8; orientation++ {
+		fast := applyEXIFOrientation(rgba, orientation)
+		generic := applyEXIFOrientation(nrgba, orientation)
+		if fast.Bounds() != generic.Bounds() {
+			t.Fatalf("orientation %d: bounds %v, want %v", orientation, fast.Bounds(), generic.Bounds())
+		}
+		for y := 0; y < fast.Bounds().Dy(); y++ {
+			for x := 0; x < fast.Bounds().Dx(); x++ {
+				if fast.At(x, y) != color.RGBAModel.Convert(generic.At(x, y)) {
+					t.Fatalf("orientation %d: pixel (%d,%d) differs", orientation, x, y)
+				}
+			}
+		}
+	}
+}

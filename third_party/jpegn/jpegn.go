@@ -80,6 +80,7 @@ rotation should write.
 package jpegn
 
 import (
+	"bytes"
 	"errors"
 	"fmt"
 	"image"
@@ -261,15 +262,14 @@ func DecodeConfig(r io.Reader) (image.Config, error) {
 		return image.Config{}, decErr
 	}
 
-	// Rare: SOF lies past the prefix (very large APP segments). Read the rest and retry.
-	remaining, err := io.ReadAll(r)
+	// SOF lies past the prefix, behind large APP segments: camera EXIF data
+	// with an embedded thumbnail often takes more than 16 KB. Walk the
+	// segments up to SOF, skipping metadata payloads, instead of reading the
+	// whole file (PicaGo change).
+	data, err := headersUpToFrame(io.MultiReader(bytes.NewReader(buf[:n]), r))
 	if err != nil {
 		return image.Config{}, err
 	}
-
-	data := make([]byte, n+len(remaining))
-	copy(data, buf[:n])
-	copy(data[n:], remaining)
 
 	d.resetForConfig()
 	d.autoRotate = false
@@ -315,4 +315,67 @@ func init() {
 	}
 
 	image.RegisterFormat("jpeg", "\xff\xd8", decodeWrapper, DecodeConfig)
+}
+
+// maxConfigHeaderBytes bounds the segments kept by headersUpToFrame.
+const maxConfigHeaderBytes = 1 << 20
+
+// headersUpToFrame reads the JPEG markers from r up to and including the
+// frame header (SOFn). It returns SOI followed by the segments that
+// DecodeConfig needs, without the payloads of metadata segments (APP1-APP13,
+// APP15 and COM), which are skipped rather than kept in memory.
+func headersUpToFrame(r io.Reader) ([]byte, error) {
+	var head [4]byte
+	if _, err := io.ReadFull(r, head[:2]); err != nil || head[0] != 0xFF || head[1] != 0xD8 {
+		return nil, ErrNoJPEG
+	}
+	out := []byte{0xFF, 0xD8}
+	for {
+		if _, err := io.ReadFull(r, head[:2]); err != nil {
+			return nil, ErrSyntax
+		}
+		if head[0] != 0xFF {
+			return nil, ErrSyntax
+		}
+		marker := head[1]
+		for marker == 0xFF { // Fill bytes before the marker.
+			if _, err := io.ReadFull(r, head[1:2]); err != nil {
+				return nil, ErrSyntax
+			}
+			marker = head[1]
+		}
+		if marker == 0xD8 || marker == 0x01 || (marker >= 0xD0 && marker <= 0xD7) {
+			continue // Markers without a length.
+		}
+		if marker == 0xD9 || marker == 0xDA {
+			return nil, ErrSyntax // Scan or end of image before the frame header.
+		}
+		if _, err := io.ReadFull(r, head[2:4]); err != nil {
+			return nil, ErrSyntax
+		}
+		length := int(head[2])<<8 | int(head[3])
+		if length < 2 {
+			return nil, ErrSyntax
+		}
+		payload := int64(length - 2)
+		if (marker >= 0xE1 && marker <= 0xED) || marker == 0xEF || marker == 0xFE {
+			if _, err := io.CopyN(io.Discard, r, payload); err != nil {
+				return nil, ErrSyntax
+			}
+			continue
+		}
+		if len(out)+4+int(payload) > maxConfigHeaderBytes {
+			return nil, ErrSyntax
+		}
+		out = append(out, 0xFF, marker, head[2], head[3])
+		start := len(out)
+		out = append(out, make([]byte, payload)...)
+		if _, err := io.ReadFull(r, out[start:]); err != nil {
+			return nil, ErrSyntax
+		}
+		isFrame := marker >= 0xC0 && marker <= 0xCF && marker != 0xC4 && marker != 0xC8 && marker != 0xCC
+		if isFrame {
+			return out, nil
+		}
+	}
 }
