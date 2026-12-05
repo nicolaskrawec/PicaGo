@@ -258,6 +258,9 @@ func matchAspectRatio(img stddraw.Image, aspect float64) stddraw.Image {
 // black, i.e. the area outside keep is letterboxing.
 func outsideIsDark(img stddraw.Image, keep stddraw.Rectangle) bool {
 	bounds := img.Bounds()
+	if rgba, ok := img.(*stddraw.RGBA); ok {
+		return rgbaOutsideIsDark(rgba, keep)
+	}
 	for y := bounds.Min.Y; y < bounds.Max.Y; y++ {
 		for x := bounds.Min.X; x < bounds.Max.X; x++ {
 			if (stddraw.Point{X: x, Y: y}).In(keep) {
@@ -274,11 +277,44 @@ func outsideIsDark(img stddraw.Image, keep stddraw.Rectangle) bool {
 	return true
 }
 
+// rgbaOutsideIsDark is outsideIsDark reading the pixel buffer directly.
+func rgbaOutsideIsDark(img *stddraw.RGBA, keep stddraw.Rectangle) bool {
+	bounds := img.Bounds()
+	keep = keep.Intersect(bounds)
+	dark := func(pixels []byte) bool {
+		for i := 0; i+3 < len(pixels); i += 4 {
+			luminance := (299*uint32(pixels[i]) + 587*uint32(pixels[i+1]) + 114*uint32(pixels[i+2])) / 1000
+			if luminance > letterboxLuminance {
+				return false
+			}
+		}
+		return true
+	}
+	for y := bounds.Min.Y; y < bounds.Max.Y; y++ {
+		row := img.Pix[img.PixOffset(bounds.Min.X, y) : img.PixOffset(bounds.Min.X, y)+4*bounds.Dx()]
+		if y < keep.Min.Y || y >= keep.Max.Y || keep.Empty() {
+			if !dark(row) {
+				return false
+			}
+			continue
+		}
+		left := 4 * (keep.Min.X - bounds.Min.X)
+		right := 4 * (keep.Max.X - bounds.Min.X)
+		if !dark(row[:left]) || !dark(row[right:]) {
+			return false
+		}
+	}
+	return true
+}
+
 // applyEXIFOrientation rotates and mirrors img as EXIF orientation 1-8
 // requires, so the thumbnail matches the auto-rotated main image.
 func applyEXIFOrientation(img stddraw.Image, orientation int) stddraw.Image {
 	if orientation <= 1 || orientation > 8 {
 		return img
+	}
+	if rgba, ok := img.(*stddraw.RGBA); ok {
+		return orientRGBA(rgba, orientation)
 	}
 	bounds := img.Bounds()
 	width, height := bounds.Dx(), bounds.Dy()
@@ -307,6 +343,41 @@ func applyEXIFOrientation(img stddraw.Image, orientation int) stddraw.Image {
 				dx, dy = y, width-1-x
 			}
 			out.Set(dx, dy, img.At(bounds.Min.X+x, bounds.Min.Y+y))
+		}
+	}
+	return out
+}
+
+// orientRGBA is applyEXIFOrientation moving whole pixels between buffers.
+func orientRGBA(img *stddraw.RGBA, orientation int) *stddraw.RGBA {
+	bounds := img.Bounds()
+	width, height := bounds.Dx(), bounds.Dy()
+	outWidth, outHeight := width, height
+	if orientation >= 5 {
+		outWidth, outHeight = height, width
+	}
+	out := stddraw.NewRGBA(stddraw.Rect(0, 0, outWidth, outHeight))
+	for y := 0; y < height; y++ {
+		src := img.Pix[img.PixOffset(bounds.Min.X, bounds.Min.Y+y):]
+		for x := 0; x < width; x++ {
+			var dx, dy int
+			switch orientation {
+			case 2:
+				dx, dy = width-1-x, y
+			case 3:
+				dx, dy = width-1-x, height-1-y
+			case 4:
+				dx, dy = x, height-1-y
+			case 5:
+				dx, dy = y, x
+			case 6:
+				dx, dy = height-1-y, x
+			case 7:
+				dx, dy = height-1-y, width-1-x
+			case 8:
+				dx, dy = y, width-1-x
+			}
+			copy(out.Pix[dy*out.Stride+4*dx:dy*out.Stride+4*dx+4], src[4*x:4*x+4])
 		}
 	}
 	return out
