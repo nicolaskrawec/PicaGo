@@ -390,9 +390,9 @@ func (v *Viewer) startPrefetch(path string) {
 		var decoded *imagedata.DecodedImage
 		var err error
 		if droppedFS != nil {
-			decoded, err = imagedata.DecodeFSForDisplay(droppedFS, path, maxDimension)
+			decoded, err = imagedata.DecodeFSForPrefetch(droppedFS, path, maxDimension)
 		} else {
-			decoded, err = imagedata.DecodeFileForDisplay(path, maxDimension)
+			decoded, err = imagedata.DecodeFileForPrefetch(path, maxDimension)
 		}
 		v.releaseBackgroundDecode()
 		v.prefetchResults <- prefetchedImageResult{path: path, decoded: decoded, err: err}

@@ -200,12 +200,23 @@ func DecodeFile(path string) (*DecodedImage, error) {
 	return decodeOpened(osOpener(path), path, decodeOptions{})
 }
 
+// DecodeFileForDisplay decodes the image to show now. A photo less than
+// twice the screen size keeps its full size: a JPEG that large cannot be
+// decoded at a reduced scale, and the full size avoids resizing it now and
+// decoding it again when the user zooms in.
 func DecodeFileForDisplay(path string, maxDimension int) (*DecodedImage, error) {
-	return decodePreviewOpened(osOpener(path), path, maxDimension)
+	return decodePreviewOpened(osOpener(path), path, maxDimension, true)
 }
 
-func decodePreviewOpened(open func() (fs.File, error), path string, maxDimension int) (*DecodedImage, error) {
-	decoded, err := decodeOpened(open, path, decodeOptions{maxDimension: max(1, maxDimension), keepNearFullSize: true})
+// DecodeFileForPrefetch decodes a neighbouring image at screen size. Its
+// texture waits in the prefetch cache, where a full-size 24-megapixel photo
+// would take 64-96 MB of graphics memory instead of about 30 MB.
+func DecodeFileForPrefetch(path string, maxDimension int) (*DecodedImage, error) {
+	return decodePreviewOpened(osOpener(path), path, maxDimension, false)
+}
+
+func decodePreviewOpened(open func() (fs.File, error), path string, maxDimension int, keepNearFullSize bool) (*DecodedImage, error) {
+	decoded, err := decodeOpened(open, path, decodeOptions{maxDimension: max(1, maxDimension), keepNearFullSize: keepNearFullSize})
 	if err != nil {
 		return nil, err
 	}
@@ -271,7 +282,11 @@ func DecodeFS(fsys fs.FS, path string) (*DecodedImage, error) {
 }
 
 func DecodeFSForDisplay(fsys fs.FS, path string, maxDimension int) (*DecodedImage, error) {
-	return decodePreviewOpened(fsOpener(fsys, path), path, maxDimension)
+	return decodePreviewOpened(fsOpener(fsys, path), path, maxDimension, true)
+}
+
+func DecodeFSForPrefetch(fsys fs.FS, path string, maxDimension int) (*DecodedImage, error) {
+	return decodePreviewOpened(fsOpener(fsys, path), path, maxDimension, false)
 }
 
 func LoadBytes(data []byte, fileName, filePath string) (*LoadedImage, error) {
