@@ -722,7 +722,7 @@ func NewLoadedImage(decoded *DecodedImage) *LoadedImage {
 		Height:          decoded.Height,
 		HasTransparency: decoded.HasTransparency,
 		EXIF:            decoded.EXIF,
-		GPUTexture:      ebiten.NewImageFromImage(decoded.Image),
+		GPUTexture:      newPhotoTexture(decoded.Image),
 	}
 	loaded.installAnimation(decoded.AnimationFrames, decoded.AnimationDelays, decoded.AnimationLoopCount)
 	return loaded
@@ -752,7 +752,7 @@ func NewLoadedPreviewImage(decoded *DecodedImage) *LoadedImage {
 		loaded.installAnimation(frames, decoded.AnimationDelays, decoded.AnimationLoopCount)
 		return loaded
 	}
-	loaded.GPUTexture = ebiten.NewImageFromImage(textureSource)
+	loaded.GPUTexture = newPhotoTexture(textureSource)
 	return loaded
 }
 
@@ -813,7 +813,7 @@ func UpgradeLoadedImage(loaded *LoadedImage, decoded *DecodedImage) {
 		}
 		return
 	}
-	loaded.GPUTexture = ebiten.NewImageFromImage(decoded.Image)
+	loaded.GPUTexture = newPhotoTexture(decoded.Image)
 }
 
 // NewLoadedPreviewCopy creates a GPU-only, screen-sized copy of an already
@@ -833,7 +833,7 @@ func NewLoadedPreviewCopy(source *LoadedImage, maxDimension int) *LoadedImage {
 	scale := min(1, float64(maxDimension)/float64(longest))
 	previewWidth := max(1, int(float64(width)*scale))
 	previewHeight := max(1, int(float64(height)*scale))
-	texture := ebiten.NewImage(previewWidth, previewHeight)
+	texture := newPhotoTextureSize(previewWidth, previewHeight)
 	options := &ebiten.DrawImageOptions{Filter: ebiten.FilterLinear}
 	options.GeoM.Scale(float64(previewWidth)/float64(width), float64(previewHeight)/float64(height))
 	texture.DrawImage(source.GPUTexture, options)

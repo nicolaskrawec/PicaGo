@@ -23,7 +23,7 @@ func (loaded *LoadedImage) installAnimation(frames []stdimage.Image, delays []ti
 	}
 	textures := make([]*ebiten.Image, len(frames))
 	for i, frame := range frames {
-		textures[i] = ebiten.NewImageFromImage(frame)
+		textures[i] = newPhotoTexture(frame)
 	}
 	animation := &loadedAnimation{frames: textures, delays: append([]time.Duration(nil), delays...), loopCount: loopCount, startedAt: time.Now(), active: true}
 	for _, delay := range animation.delays {

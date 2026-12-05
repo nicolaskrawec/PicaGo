@@ -124,7 +124,9 @@ func buildShadowImage(w, h, spread, radius int, alpha float32) *ebiten.Image {
 		}
 	}
 
-	return ebiten.NewImageFromImage(rgba)
+	// Rebuilt whenever the photo's proportions change: keep it off the
+	// texture atlas so the previous shadow's memory is really freed.
+	return ebiten.NewImageFromImageWithOptions(rgba, &ebiten.NewImageFromImageOptions{Unmanaged: true})
 }
 
 func roundedRectSDF(px, py, x0, y0, x1, y1, r float64) float64 {
