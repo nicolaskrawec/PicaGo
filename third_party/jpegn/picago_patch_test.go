@@ -1,0 +1,77 @@
+package jpegn
+
+import (
+	"bytes"
+	"testing"
+)
+
+func referenceTransform(src []byte, w, h, o int) ([]byte, int, int) {
+	dw, dh := w, h
+	if o >= 5 {
+		dw, dh = h, w
+	}
+	dst := make([]byte, dw*dh*4)
+	for sy := 0; sy < h; sy++ {
+		for sx := 0; sx < w; sx++ {
+			var dx, dy int
+			switch o {
+			case 2:
+				dx, dy = w-1-sx, sy
+			case 3:
+				dx, dy = w-1-sx, h-1-sy
+			case 4:
+				dx, dy = sx, h-1-sy
+			case 5:
+				dx, dy = sy, sx
+			case 6:
+				dx, dy = h-1-sy, sx
+			case 7:
+				dx, dy = h-1-sy, w-1-sx
+			case 8:
+				dx, dy = sy, w-1-sx
+			}
+			copy(dst[(dy*dw+dx)*4:], src[(sy*w+sx)*4:(sy*w+sx)*4+4])
+		}
+	}
+	return dst, dw, dh
+}
+
+func TestTransformMatchesPixelByPixelReference(t *testing.T) {
+	for _, size := range [][2]int{{1, 1}, {3, 5}, {130, 67}, {64, 64}, {200, 129}} {
+		w, h := size[0], size[1]
+		src := make([]byte, w*h*4)
+		for i := range src {
+			src[i] = byte(i*7 + i/5)
+		}
+		for o := 2; o <= 8; o++ {
+			want, ww, wh := referenceTransform(src, w, h, o)
+			d := &decoder{width: w, height: h, orientation: o, pixels: append([]byte(nil), src...)}
+			d.transform()
+			if d.width != ww || d.height != wh || !bytes.Equal(d.pixels, want) {
+				t.Fatalf("%dx%d orientation %d differs", w, h, o)
+			}
+		}
+	}
+}
+
+func TestUpsample422DoublesEachSample(t *testing.T) {
+	for _, w := range []int{1, 3, 4, 7, 64, 101} {
+		h, stride := 5, w+9
+		pix := make([]byte, stride*h)
+		for i := range pix {
+			pix[i] = byte(i * 13)
+		}
+		c := component{width: w, height: h, stride: stride, pixels: pix}
+		upsampleNearestNeighborScalar(&c, 2*w, h)
+		for y := 0; y < h; y++ {
+			for x := 0; x < 2*w; x++ {
+				if c.pixels[y*c.stride+x] != pix[y*stride+x/2] {
+					t.Fatalf("w=%d (%d,%d) differs", w, x, y)
+				}
+			}
+		}
+		if c.width != 2*w || c.height != h {
+			t.Fatalf("size %dx%d", c.width, c.height)
+		}
+	}
+}

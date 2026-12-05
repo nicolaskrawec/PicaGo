@@ -415,7 +415,7 @@ func decodeJPEG(reader io.Reader, fileName, filePath string, options decodeOptio
 	// A full-resolution load does not need a preliminary header pass. Decode
 	// the source once and obtain dimensions from the resulting image.
 	if maxDimension <= 0 {
-		decoded, err := jpegn.Decode(reader, decodeOptions)
+		decoded, err := jpegn.Decode(withKnownLength(reader), decodeOptions)
 		decodeMethod := "jpegn"
 		if err != nil {
 			// Retry only when the source can be rewound; this preserves the
@@ -474,7 +474,7 @@ func decodeJPEG(reader io.Reader, fileName, filePath string, options decodeOptio
 		decodeOptions.ScaleDenom = denom
 	}
 
-	decoded, err := jpegn.Decode(seeker, decodeOptions)
+	decoded, err := jpegn.Decode(withKnownLength(seeker), decodeOptions)
 	decodeMethod := "jpegn"
 	if err != nil {
 		// Keep compatibility with the standard library for uncommon JPEG
@@ -499,6 +499,49 @@ func decodeJPEG(reader io.Reader, fileName, filePath string, options decodeOptio
 	}
 	result.Preview = makePreview(decoded, maxDimension)
 	return result, nil
+}
+
+// knownLengthReader reports how many bytes are left to read. jpegn then
+// reads the file into one buffer of the right size; with a plain file it
+// would grow a buffer with io.ReadAll, copying the photo several times.
+type knownLengthReader struct {
+	io.Reader
+	remaining int
+}
+
+func (r *knownLengthReader) Len() int { return r.remaining }
+
+func (r *knownLengthReader) Read(p []byte) (int, error) {
+	n, err := r.Reader.Read(p)
+	r.remaining -= n
+	return n, err
+}
+
+// withKnownLength wraps an open file so that its remaining size is known.
+func withKnownLength(reader io.Reader) io.Reader {
+	if _, ok := reader.(interface{ Len() int }); ok {
+		return reader
+	}
+	file, ok := reader.(interface {
+		io.ReadSeeker
+		Stat() (fs.FileInfo, error)
+	})
+	if !ok {
+		return reader
+	}
+	info, err := file.Stat()
+	if err != nil {
+		return reader
+	}
+	offset, err := file.Seek(0, io.SeekCurrent)
+	if err != nil {
+		return reader
+	}
+	remaining := info.Size() - offset
+	if remaining <= 0 || remaining > maxImageFileBytes {
+		return reader
+	}
+	return &knownLengthReader{Reader: file, remaining: int(remaining)}
 }
 
 // orientationFromEXIF reuses the tags already read for the info overlay, so

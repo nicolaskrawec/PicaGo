@@ -1,0 +1,21 @@
+# Modified copy of jpegn
+
+This is github.com/gen2brain/jpegn v0.6.1 (MIT License, see LICENSE),
+used by PicaGo through a `replace` directive in the root go.mod.
+
+Changes from v0.6.1:
+
+- `upsample_noasm.go`: a fast path for 4:2:2 chroma (2x1 upsampling), used by
+  many cameras. It previously went through the generic per-pixel loop.
+- `decoder.go`: `transform` (EXIF rotation and flipping) moves whole pixels as
+  32-bit words and walks 64x64 tiles for 90/270 degree rotations, instead of
+  copying 4 bytes per pixel with a switch inside the loop.
+- `picago_patch_test.go`: checks both against the original algorithms.
+
+The upstream tests and test images are not copied. Full-resolution decoding of
+24-megapixel Sony photos went from about 245 ms to 186 ms.
+
+To update jpegn: copy the new release here (without testdata and its tests),
+reapply these changes, run `go test .` in this folder, then measure with
+BenchmarkWorkload in internal/image. Drop this copy and the `replace` once
+upstream includes equivalent changes.
