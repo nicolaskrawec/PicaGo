@@ -41,7 +41,7 @@ func referenceTransform(src []byte, w, h, o int) ([]byte, int, int) {
 }
 
 func TestTransformMatchesPixelByPixelReference(t *testing.T) {
-	for _, size := range [][2]int{{1, 1}, {3, 5}, {130, 67}, {64, 64}, {200, 129}} {
+	for _, size := range [][2]int{{1, 1}, {3, 5}, {130, 67}, {64, 64}, {200, 129}, {97, 517}, {301, 1003}} {
 		w, h := size[0], size[1]
 		src := make([]byte, w*h*4)
 		for i := range src {
@@ -118,5 +118,40 @@ func TestDecodeConfigSkipsLargeMetadataWithoutReadingTheImage(t *testing.T) {
 	}
 	if reader.n >= len(data) {
 		t.Fatalf("read %d of %d bytes: the whole file was read", reader.n, len(data))
+	}
+}
+
+func TestFusedConversionMatchesGenericUpsampling(t *testing.T) {
+	defer func() { fusedConvertDisabled = false }()
+	for _, size := range [][2]int{{333, 217}, {1001, 699}, {64, 1}} {
+		img := image.NewRGBA(image.Rect(0, 0, size[0], size[1]))
+		for i := range img.Pix {
+			img.Pix[i] = byte(i*7 + i/13)
+		}
+		for _, sub := range []Subsampling{Subsample444, Subsample440, Subsample422, Subsample420} {
+			for _, progressive := range []bool{false, true} {
+				var encoded bytes.Buffer
+				if err := Encode(&encoded, img, &EncodeOptions{Quality: 90, Subsampling: sub, Progressive: progressive}); err != nil {
+					t.Fatal(err)
+				}
+				for _, denom := range []int{1, 2, 4} {
+					options := &Options{ToRGBA: true, ScaleDenom: denom}
+					fusedConvertDisabled = false
+					fused, err := Decode(bytes.NewReader(encoded.Bytes()), options)
+					if err != nil {
+						t.Fatal(err)
+					}
+					fusedConvertDisabled = true
+					generic, err := Decode(bytes.NewReader(encoded.Bytes()), options)
+					if err != nil {
+						t.Fatal(err)
+					}
+					a, b := fused.(*image.RGBA), generic.(*image.RGBA)
+					if a.Rect != b.Rect || !bytes.Equal(a.Pix, b.Pix) {
+						t.Fatalf("%v subsampling %d progressive %v denom %d: fused output differs", size, sub, progressive, denom)
+					}
+				}
+			}
+		}
 	}
 }

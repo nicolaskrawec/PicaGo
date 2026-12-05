@@ -1117,6 +1117,10 @@ func (d *decoder) decodeDRI() error {
 
 // convert handles upsampling of chroma components (if needed) and converts the final YCbCr/RGB pixel data to RGBA format.
 func (d *decoder) convert() error {
+	if d.convertYCbCrFused() {
+		return nil
+	}
+
 	for i := 0; i < d.ncomp; i++ {
 		c := &d.comp[i]
 
@@ -1203,37 +1207,43 @@ func (d *decoder) transform() {
 		origin, stepX, stepY = (w-1)*h, -h, 1
 	}
 
+	// PicaGo change: source rows are split into bands moved in parallel. Each
+	// source pixel has its own destination, so the bands never overlap.
 	if d.orientation <= 4 {
 		// Rows stay rows: copy them in order.
-		for sy := 0; sy < h; sy++ {
-			row := src32[sy*w : sy*w+w]
-			o := origin + sy*stepY
-			if stepX == 1 {
-				copy(dst32[o:o+w], row)
-				continue
+		parallelRows(h, func(first, last int) {
+			for sy := first; sy < last; sy++ {
+				row := src32[sy*w : sy*w+w]
+				o := origin + sy*stepY
+				if stepX == 1 {
+					copy(dst32[o:o+w], row)
+					continue
+				}
+				out := dst32[o-w+1 : o+1]
+				for sx, v := range row {
+					out[w-1-sx] = v
+				}
 			}
-			out := dst32[o-w+1 : o+1]
-			for sx, v := range row {
-				out[w-1-sx] = v
-			}
-		}
+		})
 	} else {
 		// Rows become columns: walk tiles so reads and writes stay in cache.
 		const tile = 64
-		for ty := 0; ty < h; ty += tile {
-			yEnd := min(ty+tile, h)
-			for tx := 0; tx < w; tx += tile {
-				xEnd := min(tx+tile, w)
-				for sy := ty; sy < yEnd; sy++ {
-					row := src32[sy*w+tx : sy*w+xEnd]
-					o := origin + tx*stepX + sy*stepY
-					for _, v := range row {
-						dst32[o] = v
-						o += stepX
+		parallelRows(h, func(first, last int) {
+			for ty := first; ty < last; ty += tile {
+				yEnd := min(ty+tile, last)
+				for tx := 0; tx < w; tx += tile {
+					xEnd := min(tx+tile, w)
+					for sy := ty; sy < yEnd; sy++ {
+						row := src32[sy*w+tx : sy*w+xEnd]
+						o := origin + tx*stepX + sy*stepY
+						for _, v := range row {
+							dst32[o] = v
+							o += stepX
+						}
 					}
 				}
 			}
-		}
+		})
 	}
 
 	// Update decoder state with the transformed image.

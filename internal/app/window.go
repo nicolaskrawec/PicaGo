@@ -184,19 +184,26 @@ func (v *Viewer) restoreWindow() {
 	if ebiten.IsWindowMaximized() {
 		ebiten.RestoreWindow()
 	}
+	// The image filled the screen, but the window also needs room for its
+	// title bar and must stay above the taskbar: shrink it to fit if needed.
+	area, frame, ok := windowWorkArea(v.deviceScale())
+	if !ok {
+		if monitor := ebiten.Monitor(); monitor != nil {
+			monitorWidth, monitorHeight := monitor.Size()
+			area = stdimage.Rect(0, 0, monitorWidth, monitorHeight)
+		}
+	}
 	if targetWidth > 0 && targetHeight > 0 {
+		var scale float64
+		targetX, targetY, targetWidth, targetHeight, scale = fitWindowToArea(targetX, targetY, targetWidth, targetHeight, area, frame)
+		if scale < 1 {
+			// Zoom out with the window so the image still fills it.
+			v.view.Zoom *= scale
+			v.targetView.Zoom *= scale
+		}
 		ebiten.SetWindowSize(targetWidth, targetHeight)
 	}
 	if v.hasWindowedState {
-		if monitor := ebiten.Monitor(); monitor != nil {
-			monitorWidth, monitorHeight := monitor.Size()
-			if monitorWidth > 0 {
-				targetX = clampInt(targetX, 0, maxInt(0, monitorWidth-targetWidth))
-			}
-			if monitorHeight > 0 {
-				targetY = clampInt(targetY, 0, maxInt(0, monitorHeight-targetHeight))
-			}
-		}
 		ebiten.SetWindowPosition(targetX, targetY)
 	}
 
