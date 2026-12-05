@@ -396,7 +396,7 @@ func (v *Viewer) startThumbnailLoad(path string) {
 		} else {
 			thumbnail, err = imagedata.DecodeFileThumbnail(path, thumbnailMaxDimension)
 		}
-		<-v.decodeSlots
+		v.releaseBackgroundDecode()
 		v.thumbnailResults <- thumbnailResult{path: path, image: thumbnail, err: err}
 		ebiten.ScheduleFrame()
 	}()

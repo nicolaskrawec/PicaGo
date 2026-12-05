@@ -392,9 +392,25 @@ func TestDroppedFolderNavigationIncludesOnlyDirectImages(t *testing.T) {
 		"album/notes.txt":     {},
 		"album/nested/b.webp": {},
 	}
-	v := Viewer{folderSortModes: make(map[string]imageSortMode)}
+	v := Viewer{
+		folderSortModes:  make(map[string]imageSortMode),
+		imageLoadResults: make(chan asyncImageResult, 1),
+		decodeSlots:      make(chan struct{}, 1),
+	}
 
-	images := v.setDroppedFolderNavigation(dropped, "album")
+	v.openDroppedFolder(dropped, "album", false)
+	if v.pendingImageLoadAID != 0 {
+		t.Fatal("first image was opened before the folder was listed")
+	}
+	deadline := time.Now().Add(5 * time.Second)
+	for v.droppedFolderOpen != nil && time.Now().Before(deadline) {
+		v.collectNavigationScan()
+		time.Sleep(time.Millisecond)
+	}
+	if v.pendingImageLoadAID == 0 || v.loadingImageName != "a.jpg" {
+		t.Fatalf("first image was not opened after listing (loading %q)", v.loadingImageName)
+	}
+	images := v.navigationImages
 	want := []string{"album/a.jpg", "album/z.png"}
 	if len(images) != len(want) {
 		t.Fatalf("folder images = %v, want %v", images, want)

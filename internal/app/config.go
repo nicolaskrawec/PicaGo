@@ -17,6 +17,9 @@ type config struct {
 	AnimateOnStart           bool   `json:"animateOnStart"`
 	ShowDebug                bool   `json:"showDebug"`
 	GraphicsLibrary          string `json:"graphicsLibrary"`
+	// MaxTextureSize bounds the longest uploaded texture side. Zero uses the
+	// default (16384); set 8192 for older GPUs that crash on large images.
+	MaxTextureSize int `json:"maxTextureSize,omitempty"`
 }
 
 func defaultConfig() config {
@@ -71,14 +74,11 @@ func saveConfig(cfg config) error {
 	if err != nil {
 		return err
 	}
-	if err := os.MkdirAll(filepath.Dir(path), 0700); err != nil {
-		return err
-	}
 	data, err := json.MarshalIndent(cfg, "", "  ")
 	if err != nil {
 		return err
 	}
-	return os.WriteFile(path, append(data, '\n'), 0600)
+	return writeFileAtomic(path, append(data, '\n'))
 }
 
 func userConfigPath() (string, error) {

@@ -147,8 +147,8 @@ func (v *Viewer) zoomAtWithOptions(mouseX, mouseY, factor float64, snapTo100 boo
 	if newZoom > 32 {
 		newZoom = 32
 	}
-	if snapTo100 && ((oldZoom < 1 && newZoom >= 1) || (oldZoom > 1 && newZoom <= 1)) {
-		newZoom = 1
+	if unit := v.unitZoom(); snapTo100 && ((oldZoom < unit && newZoom >= unit) || (oldZoom > unit && newZoom <= unit)) {
+		newZoom = unit
 	}
 
 	centerX := float64(v.windowWidth) / 2
@@ -163,7 +163,7 @@ func (v *Viewer) zoomAtWithOptions(mouseX, mouseY, factor float64, snapTo100 boo
 	v.targetView.OffsetY = mouseY - centerY - (worldY-imageCenterY)*newZoom
 	v.targetView.Zoom = newZoom
 	v.targetView.Alpha = 1
-	v.showCenterInfo("notification.zoom", int(math.Round(newZoom*100)))
+	v.showCenterInfo("notification.zoom", v.zoomPercent(newZoom))
 }
 
 func (v *Viewer) animateView() {

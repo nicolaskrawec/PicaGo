@@ -154,3 +154,44 @@ func TestStalePrefetchReleasesPixelsBeforeGPUUpload(t *testing.T) {
 		t.Fatal("stale prefetch retained CPU pixels")
 	}
 }
+
+func TestDisplayExceedsTexture(t *testing.T) {
+	tests := []struct {
+		name                   string
+		texture, width, height int
+		scale                  float64
+		want                   bool
+	}{
+		{"fitted preview", 1920, 6000, 4000, 0.32, false},
+		{"slightly zoomed", 1920, 6000, 4000, 0.33, false},
+		{"zoomed past preview", 1920, 6000, 4000, 0.5, true},
+		{"already full resolution", 6000, 6000, 4000, 2, false},
+		{"unknown zoom", 1920, 6000, 4000, 0, false},
+	}
+	for _, test := range tests {
+		if got := displayExceedsTexture(test.texture, test.width, test.height, test.scale); got != test.want {
+			t.Errorf("%s: got %v, want %v", test.name, got, test.want)
+		}
+	}
+}
+
+func TestBackgroundDecodesLeaveOneDecoderForForeground(t *testing.T) {
+	v := Viewer{decodeSlots: make(chan struct{}, 3), backgroundSlots: make(chan struct{}, 2)}
+	if !v.tryBackgroundDecode() || !v.tryBackgroundDecode() {
+		t.Fatal("background work could not use its two decoders")
+	}
+	if v.tryBackgroundDecode() {
+		t.Fatal("background work took the decoder reserved for the foreground")
+	}
+	v.trackPendingImageLoad(asyncImageSlotA, 1)
+	if !v.acquireImageDecode(v.imageLoadCancel[asyncImageSlotA]) {
+		t.Fatal("foreground decode had to wait for background work")
+	}
+	<-v.decodeSlots
+	v.trackPendingImageLoad(asyncImageSlotA, 0)
+	v.releaseBackgroundDecode()
+	v.releaseBackgroundDecode()
+	if len(v.decodeSlots) != 0 || len(v.backgroundSlots) != 0 {
+		t.Fatal("decoder slots leaked")
+	}
+}

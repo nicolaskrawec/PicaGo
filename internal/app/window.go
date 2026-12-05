@@ -84,9 +84,9 @@ func (v *Viewer) toggleZoom100Fit(mouseX, mouseY float64) {
 	if v.imageA == nil {
 		return
 	}
-	if math.Abs(v.view.Zoom-1) < 0.001 {
+	if math.Abs(v.view.Zoom-v.unitZoom()) < 0.001 {
 		v.resetFit()
-		v.showCenterInfo("notification.zoom", int(math.Round(v.targetView.Zoom*100)))
+		v.showCenterInfo("notification.zoom", v.zoomPercent(v.targetView.Zoom))
 		return
 	}
 
@@ -95,12 +95,13 @@ func (v *Viewer) toggleZoom100Fit(mouseX, mouseY float64) {
 	v.startViewAnimation(v.view, targetView, viewChangeAnimationDuration, 0)
 	v.targetView = targetView
 	v.ensureSliderPosition()
-	v.showCenterInfo("notification.zoom", int(math.Round(targetView.Zoom*100)))
+	v.showCenterInfo("notification.zoom", v.zoomPercent(targetView.Zoom))
 }
 
 func (v *Viewer) viewAt100Percent(mouseX, mouseY float64) render.View {
 	targetView := v.view
-	targetView.Zoom = 1
+	// 100% means one image pixel per display pixel, also on scaled displays.
+	targetView.Zoom = v.unitZoom()
 	targetView.Alpha = 1
 	imageRect := v.currentImageRect()
 	if !imageRect.Empty() {
@@ -138,7 +139,7 @@ func (v *Viewer) toggleFullscreen100Zoom(mouseX, mouseY float64) {
 		v.startViewAnimation(v.view, targetView, viewChangeAnimationDuration, 0)
 		v.targetView = targetView
 		v.ensureSliderPosition()
-		v.showCenterInfo("notification.zoom", int(math.Round(targetView.Zoom*100)))
+		v.showCenterInfo("notification.zoom", v.zoomPercent(targetView.Zoom))
 		return
 	}
 

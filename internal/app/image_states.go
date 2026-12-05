@@ -56,18 +56,25 @@ func (view persistedImageView) renderView() render.View {
 }
 
 func loadImageViewStates() map[string]render.View {
-	states := make(map[string]render.View)
 	path, err := imageStatesPath()
+	if err != nil {
+		return make(map[string]render.View)
+	}
+	return readImageViewStates(path)
+}
+
+// readImageViewStates reads the persisted states. A corrupt file is moved
+// aside so that a later save cannot erase every remembered view.
+func readImageViewStates(path string) map[string]render.View {
+	states := make(map[string]render.View)
+	data, err := os.ReadFile(path)
 	if err != nil {
 		return states
 	}
-	data, err := os.ReadFile(path)
-	if err != nil {
-		return make(map[string]render.View)
-	}
 	var stored map[string]persistedImageView
 	if json.Unmarshal(data, &stored) != nil {
-		return make(map[string]render.View)
+		quarantineCorruptFile(path)
+		return states
 	}
 	for key, state := range stored {
 		if isImageViewStateKey(key) {
@@ -77,31 +84,43 @@ func loadImageViewStates() map[string]render.View {
 	return states
 }
 
-func isImageViewStateKey(key string) bool {
-	if !strings.HasPrefix(key, "fnv1a64:") || len(key) != len("fnv1a64:")+16 {
-		return false
+// saveImageViewStates persists only the keys changed in this session
+// (dirty), merged into the file's current content. Other PicaGo windows may
+// have saved their own changes since this one started; rewriting the whole
+// in-memory map would discard them. Nothing is written when nothing changed.
+func saveImageViewStates(states map[string]render.View, dirty map[string]bool) error {
+	if len(dirty) == 0 {
+		return nil
 	}
-	_, err := strconv.ParseUint(key[len("fnv1a64:"):], 16, 64)
-	return err == nil
-}
-
-func saveImageViewStates(states map[string]render.View) error {
 	path, err := imageStatesPath()
 	if err != nil {
 		return err
 	}
-	if err := os.MkdirAll(filepath.Dir(path), 0700); err != nil {
+	if err := writeImageViewStates(path, states, dirty); err != nil {
 		return err
 	}
-	stored := make(map[string]persistedImageView, len(states))
-	for key, state := range states {
+	clear(dirty)
+	return nil
+}
+
+func writeImageViewStates(path string, states map[string]render.View, dirty map[string]bool) error {
+	merged := readImageViewStates(path)
+	for key := range dirty {
+		if state, ok := states[key]; ok {
+			merged[key] = state
+		} else {
+			delete(merged, key)
+		}
+	}
+	stored := make(map[string]persistedImageView, len(merged))
+	for key, state := range merged {
 		stored[key] = newPersistedImageView(state)
 	}
 	data, err := json.Marshal(stored)
 	if err != nil {
 		return err
 	}
-	return os.WriteFile(path, append(data, '\n'), 0600)
+	return writeFileAtomic(path, append(data, '\n'))
 }
 
 func imageStatesPath() (string, error) {
@@ -110,4 +129,12 @@ func imageStatesPath() (string, error) {
 		return "", err
 	}
 	return filepath.Join(dir, appConfigDirectory, imageStatesFileName), nil
+}
+
+func isImageViewStateKey(key string) bool {
+	if !strings.HasPrefix(key, "fnv1a64:") || len(key) != len("fnv1a64:")+16 {
+		return false
+	}
+	_, err := strconv.ParseUint(key[len("fnv1a64:"):], 16, 64)
+	return err == nil
 }

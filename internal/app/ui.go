@@ -2,7 +2,6 @@ package app
 
 import (
 	stdimage "image"
-	"math"
 	"path/filepath"
 	"runtime"
 	"strconv"
@@ -158,7 +157,7 @@ func (v *Viewer) helpTextCategorized(debug bool) string {
 	}
 	if debug {
 		lines = append(lines,
-			v.message("debug.current_zoom", int(math.Round(v.view.Zoom*100))),
+			v.message("debug.current_zoom", v.zoomPercent(v.view.Zoom)),
 			v.message("debug.current_rotation", v.view.Rotation*90),
 			v.message("debug.memory", v.memoryStatusText()),
 			v.message("debug.cache", v.prefetchStatusText()),

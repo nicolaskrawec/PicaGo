@@ -266,13 +266,28 @@ type Viewer struct {
 	thumbnailAnimationStart    time.Time
 	thumbnailAnimationItems    []thumbnailTransitionItem
 	pendingHighRes             [2]*pendingHighResImage
-	navigationScanCancel       context.CancelFunc
-	navigationScanResults      chan navigationScanResult
-	navigationDirectory        string
-	navigationImages           []string
-	navigationFS               fs.FS
-	folderSortModes            map[string]imageSortMode
-	imageViewStates            map[string]render.View
+	// imageViewStatesDirty lists the persisted view keys changed since the
+	// last save; only those are merged into the file.
+	imageViewStatesDirty map[string]bool
+	backgroundSlots      chan struct{}
+	droppedFolderOpen    *droppedFolderOpenRequest
+	// pendingNavigationStep accumulates arrow presses received while the
+	// current folder is still being listed.
+	pendingNavigationStep int
+	// Physical pixels per logical pixel, horizontally and vertically, as
+	// chosen by the last Layout call. Zero means 1.
+	screenScaleX          float64
+	screenScaleY          float64
+	uiLayer               *ebiten.Image
+	currentViewKeyPath    string
+	currentViewKey        string
+	navigationScanCancel  context.CancelFunc
+	navigationScanResults chan navigationScanResult
+	navigationDirectory   string
+	navigationImages      []string
+	navigationFS          fs.FS
+	folderSortModes       map[string]imageSortMode
+	imageViewStates       map[string]render.View
 	// Zoom and position are intentionally kept separately from
 	// imageViewStates: they follow the image during this process only and are
 	// never written to disk.
@@ -302,6 +317,7 @@ func run(args []string, output io.Writer) error {
 
 	cfg := loadConfig()
 	initDebugLogging(cfg.ShowDebug)
+	imagedata.SetMaxTextureDimension(cfg.MaxTextureSize)
 	debugf("startup: args=%d desktopBackground=%v background=%q graphicsLibrary=%q", len(args), cfg.DesktopBackground, cfg.Background, cfg.GraphicsLibrary)
 	game := &Viewer{
 		mode:                displayModeSingleA,
@@ -330,8 +346,11 @@ func run(args []string, output io.Writer) error {
 		prefetchInFlight:    make(map[string]bool),
 		prefetchFailed:      make(map[string]bool),
 		// Bound concurrent decodes, including formats that allocate full pixels
-		// for previews. Background work only starts when a slot is available.
-		decodeSlots:       make(chan struct{}, 2),
+		// for previews. Background work only starts when a slot is available
+		// and may hold at most two of the three, so the image the user asks
+		// for never waits behind prefetching or thumbnails.
+		decodeSlots:       make(chan struct{}, 3),
+		backgroundSlots:   make(chan struct{}, 2),
 		prefetchedImages:  make(map[string]*imagedata.LoadedImage),
 		thumbnailResults:  make(chan thumbnailResult, thumbnailCacheLimit),
 		thumbnailInFlight: make(map[string]bool),
@@ -367,7 +386,7 @@ func run(args []string, output io.Writer) error {
 		GraphicsLibrary: graphicsLibraryFromConfig(cfg.GraphicsLibrary),
 	})
 	game.rememberCurrentImageView()
-	_ = saveImageViewStates(game.imageViewStates)
+	_ = saveImageViewStates(game.imageViewStates, game.imageViewStatesDirty)
 	game.savePreferences()
 	if err != nil {
 		return err
@@ -390,7 +409,8 @@ func (v *Viewer) Draw(screen *ebiten.Image) {
 	if v.usesDesktopBackground() {
 		vector.FillRect(screen, 0, 0, float32(screen.Bounds().Dx()), float32(screen.Bounds().Dy()), color.RGBA{0, 0, 0, 160}, false)
 	}
-	newWidth, newHeight := screen.Bounds().Dx(), screen.Bounds().Dy()
+	physicalWidth, physicalHeight := screen.Bounds().Dx(), screen.Bounds().Dy()
+	newWidth, newHeight := v.logicalScreenSize(physicalWidth, physicalHeight)
 	// A native maximize/restore (the window button) can change the backbuffer
 	// size before Update gets a chance to enter borderless fullscreen. Capture
 	// the split position while the old viewport is still available so it can be
@@ -420,27 +440,32 @@ func (v *Viewer) Draw(screen *ebiten.Image) {
 		v.resetFit()
 		v.pendingResetFit = false
 	}
-	drawView := v.openingDrawView(v.view)
+	// Images are drawn straight into the physical screen buffer so they stay
+	// sharp on high-density displays. Every logical coordinate passed to the
+	// renderer is converted with the same factors.
+	scaleX := float64(physicalWidth) / float64(v.windowWidth)
+	scaleY := float64(physicalHeight) / float64(v.windowHeight)
+	drawView := physicalView(v.openingDrawView(v.view), scaleX, scaleY)
 
 	switch v.mode {
 	case displayModeSingleA:
-		render.DrawImage(screen, v.imageA, v.windowWidth, v.windowHeight, drawView, showShadow)
+		render.DrawImage(screen, v.imageA, physicalWidth, physicalHeight, drawView, showShadow)
 	case displayModeSingleB:
-		render.DrawComparisonImage(screen, v.imageA, v.imageB, v.windowWidth, v.windowHeight, drawView, showShadow)
+		render.DrawComparisonImage(screen, v.imageA, v.imageB, physicalWidth, physicalHeight, drawView, showShadow)
 	case displayModeCompare:
 		v.restoreSliderAfterResize()
 		v.ensureSliderPosition()
-		mouseX, mouseY := ebiten.CursorPosition()
+		mouseX, mouseY := v.cursorPosition()
 		if v.compareMask == compareMaskCircle {
 			render.DrawCompareCircle(
 				screen,
 				v.imageA,
 				v.imageB,
-				v.windowWidth,
-				v.windowHeight,
+				physicalWidth,
+				physicalHeight,
 				drawView,
-				mouseX,
-				mouseY,
+				int(math.Round(float64(mouseX)*scaleX)),
+				int(math.Round(float64(mouseY)*scaleY)),
 				v.circleMaskDiameter,
 				v.reverseCompare,
 				v.compareMaskAlpha,
@@ -450,18 +475,22 @@ func (v *Viewer) Draw(screen *ebiten.Image) {
 		} else {
 			if v.rotationAnimationActive || v.mirrorAnimationActive {
 				render.DrawCompareRotating(
-					screen, v.imageA, v.imageB, v.windowWidth, v.windowHeight, drawView,
+					screen, v.imageA, v.imageB, physicalWidth, physicalHeight, drawView,
 					v.rotationSplitLocalSide, v.rotationSplitLocalRatio, v.compareMaskAlpha, v.sliderOpacity, showShadow,
 				)
 			} else {
+				sliderPosition := v.slider.Position * scaleX
+				if v.slider.Orientation == compare.OrientationHorizontal {
+					sliderPosition = v.slider.Position * scaleY
+				}
 				render.DrawCompare(
 					screen,
 					v.imageA,
 					v.imageB,
-					v.windowWidth,
-					v.windowHeight,
+					physicalWidth,
+					physicalHeight,
 					drawView,
-					v.slider.Position,
+					sliderPosition,
 					int(v.slider.Orientation),
 					v.reverseCompare,
 					v.compareMaskAlpha,
@@ -471,11 +500,19 @@ func (v *Viewer) Draw(screen *ebiten.Image) {
 			}
 		}
 	}
-	mouseX, mouseY := ebiten.CursorPosition()
-	v.drawThumbnailStrip(screen)
-	v.drawAdjustmentIndicator(screen, time.Now(), mouseX, mouseY)
+	// The interface keeps its logical layout. On a scaled display it is drawn
+	// into a logical-size layer and enlarged onto the screen, which looks the
+	// same as before while the images underneath use every physical pixel.
+	ui := screen
+	scaledUI := physicalWidth != v.windowWidth || physicalHeight != v.windowHeight
+	if scaledUI {
+		ui = v.uiLayerFor(v.windowWidth, v.windowHeight)
+	}
+	mouseX, mouseY := v.cursorPosition()
+	v.drawThumbnailStrip(ui)
+	v.drawAdjustmentIndicator(ui, time.Now(), mouseX, mouseY)
 	drawCornerHints(
-		screen,
+		ui,
 		v.windowWidth,
 		v.windowHeight,
 		pointInTopLeftCorner(mouseX, mouseY, cornerCommandTolerance),
@@ -485,16 +522,21 @@ func (v *Viewer) Draw(screen *ebiten.Image) {
 	)
 
 	if v.showHelp {
-		v.drawHelpOverlay(screen)
+		v.drawHelpOverlay(ui)
 	}
 	if v.showEXIF {
-		v.drawEXIFOverlay(screen)
+		v.drawEXIFOverlay(ui)
 	}
-	v.drawCenterInfo(screen)
+	v.drawCenterInfo(ui)
 	if v.loadingImageName != "" {
-		ebitenutil.DebugPrintAt(screen, v.message("status.loading", v.loadingImageName), 10, v.windowHeight-22)
+		ebitenutil.DebugPrintAt(ui, v.message("status.loading", v.loadingImageName), 10, v.windowHeight-22)
 	} else if v.loadError != "" {
-		ebitenutil.DebugPrintAt(screen, v.message("error.load_failed", v.loadError), 10, v.windowHeight-22)
+		ebitenutil.DebugPrintAt(ui, v.message("error.load_failed", v.loadError), 10, v.windowHeight-22)
+	}
+	if scaledUI {
+		options := &ebiten.DrawImageOptions{Filter: ebiten.FilterLinear}
+		options.GeoM.Scale(scaleX, scaleY)
+		screen.DrawImage(ui, options)
 	}
 }
 
@@ -754,5 +796,6 @@ func (v *Viewer) Layout(outsideWidth, outsideHeight int) (int, int) {
 		v.windowWidth = outsideWidth
 		v.windowHeight = outsideHeight
 	}
-	return outsideWidth, outsideHeight
+	// Render at the display's physical resolution; see pixel_scale.go.
+	return v.layoutScale(outsideWidth, outsideHeight)
 }
