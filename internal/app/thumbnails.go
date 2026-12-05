@@ -358,6 +358,22 @@ func (v *Viewer) ensureVisibleThumbnails() {
 	}
 }
 
+// visibleThumbnailsMissing reports whether a thumbnail the strip can show
+// (within thumbnailMaxRadius of the current image) is neither loaded nor
+// known to have failed.
+func (v *Viewer) visibleThumbnailsMissing() bool {
+	paths := v.wantedThumbnailPaths()
+	// wantedThumbnailPaths is ordered by distance: current, then one on each
+	// side per step.
+	visible := min(len(paths), 1+2*thumbnailMaxRadius)
+	for _, path := range paths[:visible] {
+		if v.thumbnailCache[path] == nil && !v.thumbnailFailed[path] {
+			return true
+		}
+	}
+	return false
+}
+
 func (v *Viewer) pruneThumbnailCache(paths []string) {
 	wanted := make(map[string]struct{}, len(paths))
 	for _, path := range paths {
@@ -685,7 +701,14 @@ func (v *Viewer) shouldShowThumbnails(now time.Time, mouseX, mouseY int) bool {
 		mouseY >= maxInt(0, v.windowHeight-thumbnailRevealDistance) && mouseY < v.windowHeight &&
 		!pointInBottomLeftCorner(mouseX, mouseY, v.windowHeight, cornerCommandTolerance) &&
 		!pointInBottomRightCorner(mouseX, mouseY, v.windowWidth, v.windowHeight, cornerCommandTolerance) &&
-		!v.cursorIdle(now)
+		(!v.cursorIdle(now) || v.pointerOnThumbnailStrip(mouseX, mouseY))
+}
+
+// pointerOnThumbnailStrip reports whether the pointer rests on the shown
+// thumbnail strip. The strip and the cursor then stay visible while the
+// mouse is still, so the user can look at the thumbnails before choosing.
+func (v *Viewer) pointerOnThumbnailStrip(x, y int) bool {
+	return v.thumbnailOpacity > 0 && pointInRect(x, y, thumbnailFrameRect(v.windowWidth, v.windowHeight, 1))
 }
 
 func (v *Viewer) thumbnailsDisabled() bool {

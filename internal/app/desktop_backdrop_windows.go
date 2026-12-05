@@ -169,7 +169,8 @@ func captureDesktopBackdrop() *ebiten.Image {
 		rgba.Pix[i+3] = 255
 	}
 	debugf("desktop capture: success, image=%dx%d", width, height)
-	return ebiten.NewImageFromImage(rgba)
+	// A screen-sized image: keep it off the texture atlas.
+	return ebiten.NewImageFromImageWithOptions(rgba, &ebiten.NewImageFromImageOptions{Unmanaged: true})
 }
 
 func applicationWindow() uintptr {

@@ -18,3 +18,6 @@ require (
 	golang.org/x/sync v0.22.0 // indirect
 	golang.org/x/text v0.41.0 // indirect
 )
+
+// Modified copy with faster 4:2:2 upsampling and EXIF rotation, see third_party/jpegn/PICAGO.md.
+replace github.com/gen2brain/jpegn => ./third_party/jpegn

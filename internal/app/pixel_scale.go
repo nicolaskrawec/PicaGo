@@ -1,6 +1,7 @@
 package app
 
 import (
+	"image"
 	"math"
 
 	"github.com/hajimehoshi/ebiten/v2"
@@ -96,6 +97,7 @@ func (v *Viewer) uiLayerFor(width, height int) *ebiten.Image {
 		}
 		v.uiLayer.Deallocate()
 	}
-	v.uiLayer = ebiten.NewImage(width, height)
+	// A screen-sized layer: keep it off the texture atlas.
+	v.uiLayer = ebiten.NewImageWithOptions(image.Rect(0, 0, width, height), &ebiten.NewImageOptions{Unmanaged: true})
 	return v.uiLayer
 }

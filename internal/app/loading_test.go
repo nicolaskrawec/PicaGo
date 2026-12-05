@@ -195,3 +195,41 @@ func TestBackgroundDecodesLeaveOneDecoderForForeground(t *testing.T) {
 		t.Fatal("decoder slots leaked")
 	}
 }
+
+func TestPrefetchLeavesADecoderToMissingThumbnails(t *testing.T) {
+	var encoded bytes.Buffer
+	if err := jpeg.Encode(&encoded, image.NewRGBA(image.Rect(0, 0, 64, 32)), nil); err != nil {
+		t.Fatal(err)
+	}
+	names := []string{"a.jpg", "b.jpg", "c.jpg", "d.jpg", "e.jpg"}
+	fsys := fstest.MapFS{}
+	for _, name := range names {
+		fsys[name] = &fstest.MapFile{Data: encoded.Bytes()}
+	}
+	v := Viewer{
+		imageA: &imagedata.LoadedImage{FilePath: "c.jpg"}, windowWidth: 64, windowHeight: 32,
+		navigationFS: fsys, navigationDirectory: ".", navigationImages: names,
+		decodeSlots: make(chan struct{}, 3), backgroundSlots: make(chan struct{}, 2),
+		prefetchResults: make(chan prefetchedImageResult, 4), prefetchInFlight: make(map[string]bool),
+		thumbnailCache: make(map[string]*thumbnailCacheEntry),
+	}
+	v.prefetchAdjacentImages()
+	if got := len(v.prefetchInFlight); got != 1 {
+		t.Fatalf("prefetches while thumbnails are missing = %d, want 1", got)
+	}
+	for _, name := range names {
+		v.thumbnailCache[name] = &thumbnailCacheEntry{}
+	}
+	v.prefetchAdjacentImages()
+	if got := len(v.prefetchInFlight); got < 2 {
+		t.Fatalf("prefetches once thumbnails are loaded = %d, want at least 2", got)
+	}
+	for range v.prefetchInFlight {
+		select {
+		case result := <-v.prefetchResults:
+			result.decoded.Release()
+		case <-time.After(5 * time.Second):
+			t.Fatal("prefetch did not finish")
+		}
+	}
+}

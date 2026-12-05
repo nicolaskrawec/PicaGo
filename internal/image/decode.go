@@ -126,6 +126,22 @@ type decodeOptions struct {
 	// config holds the header already read during validation, so the JPEG
 	// decoder does not parse the headers a second time.
 	config *stddraw.Config
+	// keepNearFullSize keeps the original pixels instead of a preview when
+	// the image is less than twice maxDimension (see nearFullSizeDimension).
+	keepNearFullSize bool
+}
+
+// nearFullSizeDimension returns the preview size to decode for an image of
+// width x height. JPEG can only shrink cheaply by halves during decoding, so
+// a preview of an image smaller than twice the screen costs a full decode
+// plus a resize, and a second full decode when the user zooms in. In that
+// case the original size is kept: it is cheaper and already final.
+func nearFullSizeDimension(width, height, maxDimension int) int {
+	longest := max(width, height)
+	if maxDimension > 0 && longest > maxDimension && longest < 2*maxDimension && longest <= MaxTextureDimension() {
+		return longest
+	}
+	return maxDimension
 }
 
 func osOpener(path string) func() (fs.File, error) {
@@ -189,7 +205,7 @@ func DecodeFileForDisplay(path string, maxDimension int) (*DecodedImage, error) 
 }
 
 func decodePreviewOpened(open func() (fs.File, error), path string, maxDimension int) (*DecodedImage, error) {
-	decoded, err := decodeOpened(open, path, decodeOptions{maxDimension: max(1, maxDimension)})
+	decoded, err := decodeOpened(open, path, decodeOptions{maxDimension: max(1, maxDimension), keepNearFullSize: true})
 	if err != nil {
 		return nil, err
 	}
@@ -211,8 +227,25 @@ func DecodeFSThumbnail(fsys fs.FS, path string, maxDimension int) (stddraw.Image
 }
 
 func decodeThumbnailOpened(open func() (fs.File, error), path string, maxDimension int) (stddraw.Image, error) {
-	decoded, err := decodeOpened(open, path, decodeOptions{
-		maxDimension: max(1, maxDimension), skipEXIF: true, firstFrameOnly: true,
+	maxDimension = max(1, maxDimension)
+	file, config, err := openValidatedImage(open)
+	if err != nil {
+		return nil, err
+	}
+	defer file.Close()
+	if seeker, ok := file.(io.ReadSeeker); ok && isJPEGFile(path) {
+		// Most cameras embed a small preview in the EXIF header: reading it
+		// avoids decoding (and, on a hard disk, reading) the whole photo.
+		// Accept it only when it is nearly as large as the requested size.
+		if thumbnail, ok := embeddedJPEGThumbnail(seeker, config.Width, config.Height, maxDimension*3/4); ok {
+			return toPackedRGBA(makePreview(thumbnail, maxDimension)), nil
+		}
+		if _, err := seeker.Seek(0, io.SeekStart); err != nil {
+			return nil, err
+		}
+	}
+	decoded, err := decodeWithOptions(file, filepath.Base(path), path, decodeOptions{
+		maxDimension: maxDimension, skipEXIF: true, firstFrameOnly: true, config: &config,
 	})
 	if err != nil {
 		return nil, err
@@ -282,6 +315,9 @@ func decodeWithOptions(reader io.Reader, fileName, filePath string, options deco
 	limit := MaxTextureDimension()
 	if options.maxDimension > limit {
 		options.maxDimension = limit
+	}
+	if options.keepNearFullSize && options.config != nil {
+		options.maxDimension = nearFullSizeDimension(options.config.Width, options.config.Height, options.maxDimension)
 	}
 	var exif []EXIFTag
 	if !options.skipEXIF {
@@ -379,7 +415,7 @@ func decodeJPEG(reader io.Reader, fileName, filePath string, options decodeOptio
 	// A full-resolution load does not need a preliminary header pass. Decode
 	// the source once and obtain dimensions from the resulting image.
 	if maxDimension <= 0 {
-		decoded, err := jpegn.Decode(reader, decodeOptions)
+		decoded, err := jpegn.Decode(withKnownLength(reader), decodeOptions)
 		decodeMethod := "jpegn"
 		if err != nil {
 			// Retry only when the source can be rewound; this preserves the
@@ -430,12 +466,15 @@ func decodeJPEG(reader io.Reader, fileName, filePath string, options decodeOptio
 			return nil, err
 		}
 	}
+	if options.keepNearFullSize {
+		maxDimension = nearFullSizeDimension(width, height, maxDimension)
+	}
 	denom := jpegScaleDenom(max(width, height), maxDimension)
 	if denom > 1 {
 		decodeOptions.ScaleDenom = denom
 	}
 
-	decoded, err := jpegn.Decode(seeker, decodeOptions)
+	decoded, err := jpegn.Decode(withKnownLength(seeker), decodeOptions)
 	decodeMethod := "jpegn"
 	if err != nil {
 		// Keep compatibility with the standard library for uncommon JPEG
@@ -460,6 +499,49 @@ func decodeJPEG(reader io.Reader, fileName, filePath string, options decodeOptio
 	}
 	result.Preview = makePreview(decoded, maxDimension)
 	return result, nil
+}
+
+// knownLengthReader reports how many bytes are left to read. jpegn then
+// reads the file into one buffer of the right size; with a plain file it
+// would grow a buffer with io.ReadAll, copying the photo several times.
+type knownLengthReader struct {
+	io.Reader
+	remaining int
+}
+
+func (r *knownLengthReader) Len() int { return r.remaining }
+
+func (r *knownLengthReader) Read(p []byte) (int, error) {
+	n, err := r.Reader.Read(p)
+	r.remaining -= n
+	return n, err
+}
+
+// withKnownLength wraps an open file so that its remaining size is known.
+func withKnownLength(reader io.Reader) io.Reader {
+	if _, ok := reader.(interface{ Len() int }); ok {
+		return reader
+	}
+	file, ok := reader.(interface {
+		io.ReadSeeker
+		Stat() (fs.FileInfo, error)
+	})
+	if !ok {
+		return reader
+	}
+	info, err := file.Stat()
+	if err != nil {
+		return reader
+	}
+	offset, err := file.Seek(0, io.SeekCurrent)
+	if err != nil {
+		return reader
+	}
+	remaining := info.Size() - offset
+	if remaining <= 0 || remaining > maxImageFileBytes {
+		return reader
+	}
+	return &knownLengthReader{Reader: file, remaining: int(remaining)}
 }
 
 // orientationFromEXIF reuses the tags already read for the info overlay, so
@@ -520,7 +602,7 @@ func jpegScaleDenom(longest, maxDimension int) int {
 // formats still requires a temporary full-resolution image, but that buffer is
 // no longer retained by navigation caches or while a preview is displayed.
 func decodePreviewFromReader(reader io.Reader, fileName, filePath string, maxDimension int) (*DecodedImage, error) {
-	decoded, err := decodeFromReader(reader, fileName, filePath, max(1, maxDimension))
+	decoded, err := decodeWithOptions(reader, fileName, filePath, decodeOptions{maxDimension: max(1, maxDimension), keepNearFullSize: true})
 	if err != nil {
 		return nil, err
 	}
@@ -640,7 +722,7 @@ func NewLoadedImage(decoded *DecodedImage) *LoadedImage {
 		Height:          decoded.Height,
 		HasTransparency: decoded.HasTransparency,
 		EXIF:            decoded.EXIF,
-		GPUTexture:      ebiten.NewImageFromImage(decoded.Image),
+		GPUTexture:      newPhotoTexture(decoded.Image),
 	}
 	loaded.installAnimation(decoded.AnimationFrames, decoded.AnimationDelays, decoded.AnimationLoopCount)
 	return loaded
@@ -670,7 +752,7 @@ func NewLoadedPreviewImage(decoded *DecodedImage) *LoadedImage {
 		loaded.installAnimation(frames, decoded.AnimationDelays, decoded.AnimationLoopCount)
 		return loaded
 	}
-	loaded.GPUTexture = ebiten.NewImageFromImage(textureSource)
+	loaded.GPUTexture = newPhotoTexture(textureSource)
 	return loaded
 }
 
@@ -731,7 +813,7 @@ func UpgradeLoadedImage(loaded *LoadedImage, decoded *DecodedImage) {
 		}
 		return
 	}
-	loaded.GPUTexture = ebiten.NewImageFromImage(decoded.Image)
+	loaded.GPUTexture = newPhotoTexture(decoded.Image)
 }
 
 // NewLoadedPreviewCopy creates a GPU-only, screen-sized copy of an already
@@ -751,7 +833,7 @@ func NewLoadedPreviewCopy(source *LoadedImage, maxDimension int) *LoadedImage {
 	scale := min(1, float64(maxDimension)/float64(longest))
 	previewWidth := max(1, int(float64(width)*scale))
 	previewHeight := max(1, int(float64(height)*scale))
-	texture := ebiten.NewImage(previewWidth, previewHeight)
+	texture := newPhotoTextureSize(previewWidth, previewHeight)
 	options := &ebiten.DrawImageOptions{Filter: ebiten.FilterLinear}
 	options.GeoM.Scale(float64(previewWidth)/float64(width), float64(previewHeight)/float64(height))
 	texture.DrawImage(source.GPUTexture, options)

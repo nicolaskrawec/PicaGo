@@ -2,7 +2,7 @@ package app
 
 import (
 	"math"
-	"runtime"
+	"runtime/debug"
 	"time"
 
 	"github.com/hajimehoshi/ebiten/v2"
@@ -391,9 +391,11 @@ func (v *Viewer) updateFramePacing(now time.Time, active bool) {
 		ebiten.SetFPSMode(ebiten.FPSModeVsyncOffMinimum)
 		v.idleFPSMode = true
 		// Image decodes and cache evictions may have released large CPU-side
-		// buffers. Run one collection when the viewer becomes idle, rather than
-		// adding GC pauses to active navigation.
-		runtime.GC()
+		// buffers. Collect them and return the memory to the system once the
+		// viewer becomes idle, rather than adding GC pauses to navigation.
+		// Without this, Go keeps the freed decode buffers (several hundred
+		// megabytes after browsing photos) for minutes.
+		debug.FreeOSMemory()
 	}
 }
 

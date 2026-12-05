@@ -18,7 +18,7 @@ MIT-LICENSED COMPONENTS
 github.com/bep/imagemeta v1.0.0
 Copyright (c) 2022 Bjørn Erik Pedersen
 
-github.com/gen2brain/jpegn v0.6.1
+github.com/gen2brain/jpegn v0.6.1 (modified copy in third_party/jpegn)
 Copyright (c) 2025, Milan Nikolic <gen2brain>
 
 The following MIT License applies to each component listed above:
