@@ -266,13 +266,19 @@ type Viewer struct {
 	thumbnailAnimationStart    time.Time
 	thumbnailAnimationItems    []thumbnailTransitionItem
 	pendingHighRes             [2]*pendingHighResImage
-	navigationScanCancel       context.CancelFunc
-	navigationScanResults      chan navigationScanResult
-	navigationDirectory        string
-	navigationImages           []string
-	navigationFS               fs.FS
-	folderSortModes            map[string]imageSortMode
-	imageViewStates            map[string]render.View
+	// imageViewStatesDirty lists the persisted view keys changed since the
+	// last save; only those are merged into the file.
+	imageViewStatesDirty  map[string]bool
+	backgroundSlots       chan struct{}
+	currentViewKeyPath    string
+	currentViewKey        string
+	navigationScanCancel  context.CancelFunc
+	navigationScanResults chan navigationScanResult
+	navigationDirectory   string
+	navigationImages      []string
+	navigationFS          fs.FS
+	folderSortModes       map[string]imageSortMode
+	imageViewStates       map[string]render.View
 	// Zoom and position are intentionally kept separately from
 	// imageViewStates: they follow the image during this process only and are
 	// never written to disk.
@@ -302,6 +308,7 @@ func run(args []string, output io.Writer) error {
 
 	cfg := loadConfig()
 	initDebugLogging(cfg.ShowDebug)
+	imagedata.SetMaxTextureDimension(cfg.MaxTextureSize)
 	debugf("startup: args=%d desktopBackground=%v background=%q graphicsLibrary=%q", len(args), cfg.DesktopBackground, cfg.Background, cfg.GraphicsLibrary)
 	game := &Viewer{
 		mode:                displayModeSingleA,
@@ -330,8 +337,11 @@ func run(args []string, output io.Writer) error {
 		prefetchInFlight:    make(map[string]bool),
 		prefetchFailed:      make(map[string]bool),
 		// Bound concurrent decodes, including formats that allocate full pixels
-		// for previews. Background work only starts when a slot is available.
-		decodeSlots:       make(chan struct{}, 2),
+		// for previews. Background work only starts when a slot is available
+		// and may hold at most two of the three, so the image the user asks
+		// for never waits behind prefetching or thumbnails.
+		decodeSlots:       make(chan struct{}, 3),
+		backgroundSlots:   make(chan struct{}, 2),
 		prefetchedImages:  make(map[string]*imagedata.LoadedImage),
 		thumbnailResults:  make(chan thumbnailResult, thumbnailCacheLimit),
 		thumbnailInFlight: make(map[string]bool),
@@ -367,7 +377,7 @@ func run(args []string, output io.Writer) error {
 		GraphicsLibrary: graphicsLibraryFromConfig(cfg.GraphicsLibrary),
 	})
 	game.rememberCurrentImageView()
-	_ = saveImageViewStates(game.imageViewStates)
+	_ = saveImageViewStates(game.imageViewStates, game.imageViewStatesDirty)
 	game.savePreferences()
 	if err != nil {
 		return err

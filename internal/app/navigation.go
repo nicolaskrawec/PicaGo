@@ -154,7 +154,7 @@ func (v *Viewer) cycleImageSort() {
 	} else {
 		v.folderSortModes[folderSettingsKey(dir)] = mode
 	}
-	_ = saveFolderSortModes(v.folderSortModes)
+	_ = saveFolderSortMode(folderSettingsKey(dir), mode)
 
 	// Keep the existing order usable while metadata is scanned in the background.
 	var fsys fs.FS
@@ -369,7 +369,7 @@ func (v *Viewer) startPrefetch(path string) {
 		} else {
 			decoded, err = imagedata.DecodeFileForDisplay(path, maxDimension)
 		}
-		<-v.decodeSlots
+		v.releaseBackgroundDecode()
 		v.prefetchResults <- prefetchedImageResult{path: path, decoded: decoded, err: err}
 		ebiten.ScheduleFrame()
 	}()

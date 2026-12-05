@@ -10,7 +10,9 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
+	"sync/atomic"
 	"time"
 
 	_ "golang.org/x/image/bmp"
@@ -26,6 +28,32 @@ const (
 	maxImageFileBytes = 100 * 1024 * 1024
 	maxImagePixels    = int64(100_000_000)
 )
+
+// defaultMaxTextureDimension is the largest texture side used by default. It
+// matches Direct3D 11 (feature level 11), Metal on Apple GPUs and current
+// OpenGL drivers, minus the one-pixel padding Ebitengine adds to textures.
+const defaultMaxTextureDimension = 16384 - 2
+
+var maxTextureDimension atomic.Int64
+
+// MaxTextureDimension returns the longest texture side the viewer will upload.
+// Larger images are downscaled to it instead of crashing the GPU allocator.
+func MaxTextureDimension() int {
+	if value := maxTextureDimension.Load(); value > 0 {
+		return int(value)
+	}
+	return defaultMaxTextureDimension
+}
+
+// SetMaxTextureDimension overrides the texture limit, for GPUs limited to
+// 8192 pixels. Values <= 0 restore the default.
+func SetMaxTextureDimension(dimension int) {
+	if dimension <= 0 {
+		maxTextureDimension.Store(0)
+		return
+	}
+	maxTextureDimension.Store(int64(max(64, dimension-2)))
+}
 
 var (
 	ErrFileTooLarge  = errors.New("image file too large")
@@ -84,62 +112,108 @@ func LoadFile(path string) (*LoadedImage, error) {
 	return NewLoadedImage(decoded), nil
 }
 
-func DecodeFile(path string) (*DecodedImage, error) {
-	if err := validateImageFile(path); err != nil {
-		return nil, err
+// decodeOptions selects how much work a decode performs. A zero value decodes
+// the full-resolution image (bounded by the GPU texture limit) with metadata.
+type decodeOptions struct {
+	// maxDimension > 0 produces a Preview whose longest side does not exceed
+	// it. Zero decodes the full image.
+	maxDimension int
+	// skipEXIF avoids parsing metadata that the caller will discard
+	// (thumbnails).
+	skipEXIF bool
+	// firstFrameOnly decodes only the first frame of animated formats.
+	firstFrameOnly bool
+	// config holds the header already read during validation, so the JPEG
+	// decoder does not parse the headers a second time.
+	config *stddraw.Config
+}
+
+func osOpener(path string) func() (fs.File, error) {
+	return func() (fs.File, error) { return os.Open(path) }
+}
+
+func fsOpener(fsys fs.FS, path string) func() (fs.File, error) {
+	return func() (fs.File, error) { return fsys.Open(path) }
+}
+
+// openValidatedImage opens a file once, validates its size and header, and
+// rewinds it for decoding. Only sources that cannot seek are opened again.
+func openValidatedImage(open func() (fs.File, error)) (fs.File, stddraw.Config, error) {
+	file, err := open()
+	if err != nil {
+		return nil, stddraw.Config{}, err
 	}
-	file, err := os.Open(path)
+	info, err := file.Stat()
+	if err != nil {
+		_ = file.Close()
+		return nil, stddraw.Config{}, err
+	}
+	if info.Size() > maxImageFileBytes {
+		_ = file.Close()
+		return nil, stddraw.Config{}, ErrFileTooLarge
+	}
+	config, err := validateImageConfig(file)
+	if err != nil {
+		_ = file.Close()
+		return nil, stddraw.Config{}, err
+	}
+	if seeker, ok := file.(io.Seeker); ok {
+		if _, err := seeker.Seek(0, io.SeekStart); err == nil {
+			return file, config, nil
+		}
+	}
+	_ = file.Close()
+	file, err = open()
+	if err != nil {
+		return nil, stddraw.Config{}, err
+	}
+	return file, config, nil
+}
+
+func decodeOpened(open func() (fs.File, error), path string, options decodeOptions) (*DecodedImage, error) {
+	file, config, err := openValidatedImage(open)
 	if err != nil {
 		return nil, err
 	}
 	defer file.Close()
+	options.config = &config
+	return decodeWithOptions(file, filepath.Base(path), path, options)
+}
 
-	return decodeFromReader(file, filepath.Base(path), path, 0)
+func DecodeFile(path string) (*DecodedImage, error) {
+	return decodeOpened(osOpener(path), path, decodeOptions{})
 }
 
 func DecodeFileForDisplay(path string, maxDimension int) (*DecodedImage, error) {
-	if err := validateImageFile(path); err != nil {
-		return nil, err
-	}
-	file, err := os.Open(path)
+	return decodePreviewOpened(osOpener(path), path, maxDimension)
+}
+
+func decodePreviewOpened(open func() (fs.File, error), path string, maxDimension int) (*DecodedImage, error) {
+	decoded, err := decodeOpened(open, path, decodeOptions{maxDimension: max(1, maxDimension)})
 	if err != nil {
 		return nil, err
 	}
-	defer file.Close()
-	return decodePreviewFromReader(file, filepath.Base(path), path, maxDimension)
+	return keepPreviewOnly(decoded), nil
 }
 
 // DecodeFileThumbnail decodes a file and retains only a small, display-ready
 // image. The full-size decode is released before returning so thumbnail caches
 // never keep the original pixels alive.
 func DecodeFileThumbnail(path string, maxDimension int) (stddraw.Image, error) {
-	if err := validateImageFile(path); err != nil {
-		return nil, err
-	}
-	file, err := os.Open(path)
-	if err != nil {
-		return nil, err
-	}
-	defer file.Close()
-
-	decoded, err := decodeFromReader(file, filepath.Base(path), path, maxDimension)
-	if err != nil {
-		return nil, err
-	}
-	thumbnail := decoded.Preview
-	if thumbnail == nil {
-		thumbnail = decoded.Image
-	}
-	decoded.Image = nil
-	decoded.Preview = nil
-	return thumbnail, nil
+	return decodeThumbnailOpened(osOpener(path), path, maxDimension)
 }
 
 // DecodeFSThumbnail is the fs.FS counterpart of DecodeFileThumbnail. It is
 // used for folders received through drag and drop, whose files are not always
 // exposed as ordinary operating-system paths.
 func DecodeFSThumbnail(fsys fs.FS, path string, maxDimension int) (stddraw.Image, error) {
-	decoded, err := DecodeFSForDisplay(fsys, path, maxDimension)
+	return decodeThumbnailOpened(fsOpener(fsys, path), path, maxDimension)
+}
+
+func decodeThumbnailOpened(open func() (fs.File, error), path string, maxDimension int) (stddraw.Image, error) {
+	decoded, err := decodeOpened(open, path, decodeOptions{
+		maxDimension: max(1, maxDimension), skipEXIF: true, firstFrameOnly: true,
+	})
 	if err != nil {
 		return nil, err
 	}
@@ -147,8 +221,7 @@ func DecodeFSThumbnail(fsys fs.FS, path string, maxDimension int) (stddraw.Image
 	if thumbnail == nil {
 		thumbnail = decoded.Image
 	}
-	decoded.Image = nil
-	decoded.Preview = nil
+	decoded.Release()
 	return thumbnail, nil
 }
 
@@ -161,28 +234,11 @@ func LoadFS(fsys fs.FS, path string) (*LoadedImage, error) {
 }
 
 func DecodeFS(fsys fs.FS, path string) (*DecodedImage, error) {
-	if err := validateImageFS(fsys, path); err != nil {
-		return nil, err
-	}
-	file, err := fsys.Open(path)
-	if err != nil {
-		return nil, err
-	}
-	defer file.Close()
-
-	return decodeFromReader(file, filepath.Base(path), path, 0)
+	return decodeOpened(fsOpener(fsys, path), path, decodeOptions{})
 }
 
 func DecodeFSForDisplay(fsys fs.FS, path string, maxDimension int) (*DecodedImage, error) {
-	if err := validateImageFS(fsys, path); err != nil {
-		return nil, err
-	}
-	file, err := fsys.Open(path)
-	if err != nil {
-		return nil, err
-	}
-	defer file.Close()
-	return decodePreviewFromReader(file, filepath.Base(path), path, maxDimension)
+	return decodePreviewOpened(fsOpener(fsys, path), path, maxDimension)
 }
 
 func LoadBytes(data []byte, fileName, filePath string) (*LoadedImage, error) {
@@ -197,69 +253,56 @@ func DecodeBytes(data []byte, fileName, filePath string) (*DecodedImage, error) 
 	if len(data) > maxImageFileBytes {
 		return nil, ErrFileTooLarge
 	}
-	if err := validateImageConfig(bytes.NewReader(data)); err != nil {
+	config, err := validateImageConfig(bytes.NewReader(data))
+	if err != nil {
 		return nil, err
 	}
-	return decodeFromReader(bytes.NewReader(data), fileName, filePath, 0)
+	return decodeWithOptions(bytes.NewReader(data), fileName, filePath, decodeOptions{config: &config})
 }
 
-func validateImageFile(path string) error {
-	info, err := os.Stat(path)
-	if err != nil {
-		return err
-	}
-	if info.Size() > maxImageFileBytes {
-		return ErrFileTooLarge
-	}
-	file, err := os.Open(path)
-	if err != nil {
-		return err
-	}
-	defer file.Close()
-	return validateImageConfig(file)
-}
-
-func validateImageFS(fsys fs.FS, path string) error {
-	info, err := fs.Stat(fsys, path)
-	if err != nil {
-		return err
-	}
-	if info.Size() > maxImageFileBytes {
-		return ErrFileTooLarge
-	}
-	file, err := fsys.Open(path)
-	if err != nil {
-		return err
-	}
-	defer file.Close()
-	return validateImageConfig(file)
-}
-
-func validateImageConfig(reader io.Reader) error {
+func validateImageConfig(reader io.Reader) (stddraw.Config, error) {
 	config, _, err := stddraw.DecodeConfig(reader)
 	if err != nil {
-		return err
+		return config, err
 	}
 	if config.Width <= 0 || config.Height <= 0 || int64(config.Width) > maxImagePixels/int64(config.Height) {
-		return ErrTooManyPixels
+		return config, ErrTooManyPixels
 	}
-	return nil
+	return config, nil
 }
 
 func decodeFromReader(reader io.Reader, fileName, filePath string, maxDimension int) (*DecodedImage, error) {
+	return decodeWithOptions(reader, fileName, filePath, decodeOptions{maxDimension: maxDimension})
+}
+
+func decodeWithOptions(reader io.Reader, fileName, filePath string, options decodeOptions) (*DecodedImage, error) {
+	// Never produce a texture larger than the GPU accepts. Ebitengine
+	// allocates textures lazily and panics outside any recoverable call when
+	// a side exceeds the device limit.
+	limit := MaxTextureDimension()
+	if options.maxDimension > limit {
+		options.maxDimension = limit
+	}
 	var exif []EXIFTag
-	if seeker, ok := reader.(io.ReadSeeker); ok {
-		exif = readEXIF(seeker, fileName)
+	if !options.skipEXIF {
+		if seeker, ok := reader.(io.ReadSeeker); ok {
+			exif = readEXIF(seeker, fileName)
+		}
 	}
 	if isJPEGFile(fileName) {
-		decoded, err := decodeJPEG(reader, fileName, filePath, maxDimension)
+		decoded, err := decodeJPEG(reader, fileName, filePath, options, exif)
 		if decoded != nil {
 			decoded.EXIF = exif
+			finishDecodedImage(decoded, options.maxDimension)
 		}
 		return decoded, err
 	}
 	if strings.EqualFold(filepath.Ext(fileName), ".gif") {
-		return decodeGIF(reader, fileName, filePath, maxDimension, exif)
+		decoded, err := decodeGIF(reader, fileName, filePath, options, exif)
+		if decoded != nil {
+			finishDecodedImage(decoded, options.maxDimension)
+		}
+		return decoded, err
 	}
 
 	decoded, _, err := stddraw.Decode(reader)
@@ -269,21 +312,53 @@ func decodeFromReader(reader io.Reader, fileName, filePath string, maxDimension 
 
 	bounds := decoded.Bounds()
 	result := &DecodedImage{
-		FileName:     fileName,
-		FilePath:     filePath,
-		DecodeMethod: "image.Decode",
-		Width:        bounds.Dx(),
-		Height:       bounds.Dy(),
-		// Alpha detection requires a full pixel-by-pixel pass. Keep it disabled
-		// so decoding large images does not trigger a second full image scan.
-		HasTransparency: false,
+		FileName:        fileName,
+		FilePath:        filePath,
+		DecodeMethod:    "image.Decode",
+		Width:           bounds.Dx(),
+		Height:          bounds.Dy(),
+		HasTransparency: imageMayHaveAlpha(decoded),
 		EXIF:            exif,
 		Image:           decoded,
 	}
-	if maxDimension > 0 {
-		result.Preview = makePreview(decoded, maxDimension)
+	if options.maxDimension > 0 {
+		result.Preview = makePreview(decoded, options.maxDimension)
 	}
+	finishDecodedImage(result, options.maxDimension)
 	return result, nil
+}
+
+// finishDecodedImage prepares pixels for a direct GPU upload while still on
+// the decoding goroutine: it bounds the full image to the texture limit,
+// converts it to tightly packed RGBA (Ebitengine otherwise converts it on the
+// main thread during upload) and settles whether the image is transparent.
+func finishDecodedImage(decoded *DecodedImage, maxDimension int) {
+	if decoded == nil {
+		return
+	}
+	limit := MaxTextureDimension()
+	if maxDimension <= 0 && decoded.Image != nil {
+		decoded.Image = toPackedRGBA(makePreview(decoded.Image, limit))
+		for i, frame := range decoded.AnimationFrames {
+			decoded.AnimationFrames[i] = toPackedRGBA(makePreview(frame, limit))
+		}
+		if len(decoded.AnimationFrames) > 0 {
+			decoded.Image = decoded.AnimationFrames[0]
+		}
+	}
+	if decoded.Preview != nil {
+		decoded.Preview = toPackedRGBA(decoded.Preview)
+	}
+	if decoded.HasTransparency && len(decoded.AnimationFrames) <= 1 {
+		// Scan the smallest available copy. The decoder type only says that an
+		// alpha channel exists; many such images are fully opaque and should
+		// keep their shadow.
+		sample := decoded.Preview
+		if sample == nil {
+			sample = decoded.Image
+		}
+		decoded.HasTransparency = hasTransparentPixels(sample)
+	}
 }
 
 func isJPEGFile(fileName string) bool {
@@ -295,11 +370,16 @@ func isJPEGFile(fileName string) bool {
 // avoids allocating a full-resolution pixel buffer before resizing it. jpegn
 // is pure Go (and uses SIMD where available); the standard decoder remains a
 // compatibility fallback for JPEG variants it does not support.
-func decodeJPEG(reader io.Reader, fileName, filePath string, maxDimension int) (*DecodedImage, error) {
+func decodeJPEG(reader io.Reader, fileName, filePath string, options decodeOptions, exif []EXIFTag) (*DecodedImage, error) {
+	maxDimension := options.maxDimension
+	// RGBA output lets the decoder convert colours with its SIMD paths here,
+	// instead of Ebitengine converting YCbCr on the main thread at upload.
+	decodeOptions := &jpegn.Options{AutoRotate: true, ToRGBA: true}
+
 	// A full-resolution load does not need a preliminary header pass. Decode
 	// the source once and obtain dimensions from the resulting image.
 	if maxDimension <= 0 {
-		decoded, err := jpegn.Decode(reader, &jpegn.Options{AutoRotate: true})
+		decoded, err := jpegn.Decode(reader, decodeOptions)
 		decodeMethod := "jpegn"
 		if err != nil {
 			// Retry only when the source can be rewound; this preserves the
@@ -330,24 +410,29 @@ func decodeJPEG(reader io.Reader, fileName, filePath string, maxDimension int) (
 		seeker = bytes.NewReader(data)
 	}
 
-	config, err := jpegn.DecodeConfig(seeker)
-	if err != nil {
-		return nil, err
-	}
-	if _, err := seeker.Seek(0, io.SeekStart); err != nil {
-		return nil, err
-	}
-	orientation := jpegEXIFOrientation(seeker)
-	if _, err := seeker.Seek(0, io.SeekStart); err != nil {
-		return nil, err
-	}
-	decodeOptions := &jpegn.Options{AutoRotate: true}
-	if maxDimension > 0 {
-		longest := max(config.Width, config.Height)
-		denom := jpegScaleDenom(longest, maxDimension)
-		if denom > 1 {
-			decodeOptions.ScaleDenom = denom
+	width, height := 0, 0
+	if options.config != nil {
+		width, height = options.config.Width, options.config.Height
+	} else {
+		config, err := jpegn.DecodeConfig(seeker)
+		if err != nil {
+			return nil, err
 		}
+		if _, err := seeker.Seek(0, io.SeekStart); err != nil {
+			return nil, err
+		}
+		width, height = config.Width, config.Height
+	}
+	orientation, known := orientationFromEXIF(exif)
+	if !known {
+		orientation = jpegEXIFOrientation(seeker)
+		if _, err := seeker.Seek(0, io.SeekStart); err != nil {
+			return nil, err
+		}
+	}
+	denom := jpegScaleDenom(max(width, height), maxDimension)
+	if denom > 1 {
+		decodeOptions.ScaleDenom = denom
 	}
 
 	decoded, err := jpegn.Decode(seeker, decodeOptions)
@@ -365,7 +450,7 @@ func decodeJPEG(reader io.Reader, fileName, filePath string, maxDimension int) (
 		}
 	}
 
-	metadataWidth, metadataHeight := orientedJPEGDimensions(config.Width, config.Height, orientation)
+	metadataWidth, metadataHeight := orientedJPEGDimensions(width, height, orientation)
 	result := &DecodedImage{
 		FileName: fileName, FilePath: filePath,
 		DecodeMethod: decodeMethod,
@@ -375,6 +460,26 @@ func decodeJPEG(reader io.Reader, fileName, filePath string, maxDimension int) (
 	}
 	result.Preview = makePreview(decoded, maxDimension)
 	return result, nil
+}
+
+// orientationFromEXIF reuses the tags already read for the info overlay, so
+// the JPEG metadata is not parsed a second time just for the orientation.
+func orientationFromEXIF(tags []EXIFTag) (int, bool) {
+	if tags == nil {
+		return 1, false
+	}
+	for _, tag := range tags {
+		if tag.Name != "Orientation" {
+			continue
+		}
+		value, err := strconv.Atoi(strings.TrimSpace(tag.Value))
+		if err != nil || value < 1 || value > 8 {
+			return 1, false
+		}
+		return value, true
+	}
+	// The metadata was readable and contains no orientation tag.
+	return 1, true
 }
 
 func jpegEXIFOrientation(reader io.Reader) int {
@@ -415,16 +520,20 @@ func jpegScaleDenom(longest, maxDimension int) int {
 // formats still requires a temporary full-resolution image, but that buffer is
 // no longer retained by navigation caches or while a preview is displayed.
 func decodePreviewFromReader(reader io.Reader, fileName, filePath string, maxDimension int) (*DecodedImage, error) {
-	decoded, err := decodeFromReader(reader, fileName, filePath, maxDimension)
+	decoded, err := decodeFromReader(reader, fileName, filePath, max(1, maxDimension))
 	if err != nil {
 		return nil, err
 	}
+	return keepPreviewOnly(decoded), nil
+}
+
+func keepPreviewOnly(decoded *DecodedImage) *DecodedImage {
 	if decoded.Preview == nil {
 		decoded.Preview = decoded.Image
 	}
 	decoded.Image = nil
 	decoded.AnimationFrames = nil
-	return decoded, nil
+	return decoded
 }
 
 func makePreview(source stddraw.Image, maxDimension int) stddraw.Image {
@@ -442,6 +551,80 @@ func makePreview(source stddraw.Image, maxDimension int) stddraw.Image {
 	preview := stddraw.NewRGBA(stddraw.Rect(0, 0, width, height))
 	xdraw.ApproxBiLinear.Scale(preview, preview.Bounds(), source, bounds, xdraw.Src, nil)
 	return preview
+}
+
+// toPackedRGBA returns img as an *image.RGBA whose Pix can be uploaded to the
+// GPU without another conversion. The conversion, when needed, runs on the
+// caller's goroutine rather than inside Ebitengine on the main thread.
+func toPackedRGBA(img stddraw.Image) stddraw.Image {
+	if img == nil {
+		return nil
+	}
+	bounds := img.Bounds()
+	if rgba, ok := img.(*stddraw.RGBA); ok && bounds.Min == (stddraw.Point{}) && rgba.Stride == 4*bounds.Dx() {
+		return rgba
+	}
+	if paletted, ok := img.(*stddraw.Paletted); ok && bounds.Min == (stddraw.Point{}) {
+		// Ebitengine converts paletted images efficiently itself.
+		return paletted
+	}
+	rgba := stddraw.NewRGBA(stddraw.Rect(0, 0, bounds.Dx(), bounds.Dy()))
+	xdraw.Draw(rgba, rgba.Bounds(), img, bounds.Min, xdraw.Src)
+	return rgba
+}
+
+// imageMayHaveAlpha reports whether the decoded pixel type can carry
+// transparency at all. Opaque types never need a pixel scan.
+func imageMayHaveAlpha(img stddraw.Image) bool {
+	switch typed := img.(type) {
+	case *stddraw.YCbCr, *stddraw.Gray, *stddraw.Gray16, *stddraw.CMYK:
+		return false
+	case *stddraw.Paletted:
+		for _, entry := range typed.Palette {
+			if _, _, _, alpha := entry.RGBA(); alpha != 0xffff {
+				return true
+			}
+		}
+		return false
+	default:
+		return true
+	}
+}
+
+// hasTransparentPixels scans for any non-opaque pixel and stops at the first.
+func hasTransparentPixels(img stddraw.Image) bool {
+	switch typed := img.(type) {
+	case nil:
+		return false
+	case *stddraw.RGBA:
+		return anyAlphaBelowOpaque(typed.Pix, typed.Stride, typed.Rect.Dx(), typed.Rect.Dy())
+	case *stddraw.NRGBA:
+		return anyAlphaBelowOpaque(typed.Pix, typed.Stride, typed.Rect.Dx(), typed.Rect.Dy())
+	}
+	if !imageMayHaveAlpha(img) {
+		return false
+	}
+	bounds := img.Bounds()
+	for y := bounds.Min.Y; y < bounds.Max.Y; y++ {
+		for x := bounds.Min.X; x < bounds.Max.X; x++ {
+			if _, _, _, alpha := img.At(x, y).RGBA(); alpha != 0xffff {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+func anyAlphaBelowOpaque(pix []byte, stride, width, height int) bool {
+	for y := 0; y < height; y++ {
+		row := pix[y*stride : y*stride+4*width]
+		for i := 3; i < len(row); i += 4 {
+			if row[i] != 0xff {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 func NewLoadedImage(decoded *DecodedImage) *LoadedImage {
@@ -477,13 +660,17 @@ func NewLoadedPreviewImage(decoded *DecodedImage) *LoadedImage {
 		Width:        decoded.Width, Height: decoded.Height,
 		HasTransparency: decoded.HasTransparency,
 		EXIF:            decoded.EXIF,
-		GPUTexture:      ebiten.NewImageFromImage(textureSource),
 	}
 	frames := decoded.AnimationPreviewFrames
 	if len(frames) == 0 {
 		frames = decoded.AnimationFrames
 	}
-	loaded.installAnimation(frames, decoded.AnimationDelays, decoded.AnimationLoopCount)
+	if len(frames) > 1 && len(frames) == len(decoded.AnimationDelays) {
+		// The first animation frame is the preview: upload it only once.
+		loaded.installAnimation(frames, decoded.AnimationDelays, decoded.AnimationLoopCount)
+		return loaded
+	}
+	loaded.GPUTexture = ebiten.NewImageFromImage(textureSource)
 	return loaded
 }
 
@@ -498,24 +685,53 @@ func (loaded *LoadedImage) Release() {
 	loaded.GPUTexture = nil
 }
 
+// IsFullResolution reports whether the texture already holds the best
+// resolution that can be uploaded: the original size, or the GPU texture
+// limit for larger images.
 func (loaded *LoadedImage) IsFullResolution() bool {
 	if loaded == nil || loaded.GPUTexture == nil {
 		return false
 	}
 	bounds := loaded.GPUTexture.Bounds()
-	return bounds.Dx() == loaded.Width && bounds.Dy() == loaded.Height
+	if bounds.Dx() == loaded.Width && bounds.Dy() == loaded.Height {
+		return true
+	}
+	return max(bounds.Dx(), bounds.Dy()) >= MaxTextureDimension()
+}
+
+// TextureLongestSide returns the longest side of the current texture, in
+// texture pixels.
+func (loaded *LoadedImage) TextureLongestSide() int {
+	if loaded == nil || loaded.GPUTexture == nil {
+		return 0
+	}
+	bounds := loaded.GPUTexture.Bounds()
+	return max(bounds.Dx(), bounds.Dy())
 }
 
 func UpgradeLoadedImage(loaded *LoadedImage, decoded *DecodedImage) {
 	if loaded == nil || decoded == nil || decoded.Image == nil {
 		return
 	}
+	// Keep an animation running from where it is instead of restarting it
+	// when the sharper frames arrive.
+	var startedAt time.Time
+	if loaded.animation != nil {
+		startedAt = loaded.animation.startedAt
+	}
 	loaded.releaseAnimation()
 	if loaded.GPUTexture != nil {
 		loaded.GPUTexture.Deallocate()
 	}
+	if len(decoded.AnimationFrames) > 1 {
+		loaded.installAnimation(decoded.AnimationFrames, decoded.AnimationDelays, decoded.AnimationLoopCount)
+		if loaded.animation != nil && !startedAt.IsZero() {
+			loaded.animation.startedAt = startedAt
+			loaded.UpdateAnimation(time.Now())
+		}
+		return
+	}
 	loaded.GPUTexture = ebiten.NewImageFromImage(decoded.Image)
-	loaded.installAnimation(decoded.AnimationFrames, decoded.AnimationDelays, decoded.AnimationLoopCount)
 }
 
 // NewLoadedPreviewCopy creates a GPU-only, screen-sized copy of an already

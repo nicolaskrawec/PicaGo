@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"hash/fnv"
 	"io/fs"
+	"math"
 	"path/filepath"
 	"runtime"
 	"strings"
@@ -119,16 +120,72 @@ func (v *Viewer) acquireImageDecode(cancel <-chan struct{}) bool {
 	}
 }
 
+// tryBackgroundDecode reserves a decoder for prefetching, thumbnails or a
+// full-resolution upgrade. Background work is limited to backgroundSlots so
+// that one decoder always stays free for the image the user asked for:
+// running background decodes cannot be interrupted.
 func (v *Viewer) tryBackgroundDecode() bool {
 	if v.pendingImageLoadAID != 0 || v.pendingImageLoadBID != 0 {
 		return false
+	}
+	if v.backgroundSlots != nil {
+		select {
+		case v.backgroundSlots <- struct{}{}:
+		default:
+			return false
+		}
 	}
 	select {
 	case v.decodeSlots <- struct{}{}:
 		return true
 	default:
+		if v.backgroundSlots != nil {
+			<-v.backgroundSlots
+		}
 		return false
 	}
+}
+
+// releaseBackgroundDecode returns the slots taken by tryBackgroundDecode. It
+// is called from the decoding goroutine.
+func (v *Viewer) releaseBackgroundDecode() {
+	<-v.decodeSlots
+	if v.backgroundSlots != nil {
+		<-v.backgroundSlots
+	}
+}
+
+// needsHigherResolution reports whether the image is displayed larger than
+// its current texture, so that the full-resolution decode would be visible.
+func (v *Viewer) needsHigherResolution(slot asyncImageSlot, loaded *imagedata.LoadedImage) bool {
+	if loaded == nil || loaded.Width <= 0 || loaded.Height <= 0 || loaded.GPUTexture == nil {
+		return true
+	}
+	base := v.imageA
+	if base == nil || base.Width <= 0 || base.Height <= 0 {
+		base = loaded
+	}
+	zoom := v.targetView.Zoom
+	if zoom <= 0 {
+		return false
+	}
+	scale := zoom
+	if slot == asyncImageSlotB && base != loaded {
+		// B is fitted into A's rectangle (see render.compareRectForView).
+		scale *= math.Min(float64(base.Width)/float64(loaded.Width), float64(base.Height)/float64(loaded.Height))
+	}
+	return displayExceedsTexture(loaded.TextureLongestSide(), loaded.Width, loaded.Height, scale)
+}
+
+// displayExceedsTexture reports whether an image of width x height pixels,
+// drawn at scale screen pixels per image pixel, needs more texture pixels
+// than textureLongest. A 5% margin avoids decoding for invisible gains.
+func displayExceedsTexture(textureLongest, width, height int, scale float64) bool {
+	longest := max(width, height)
+	if textureLongest >= longest || scale <= 0 {
+		return false
+	}
+	return float64(longest)*scale > float64(textureLongest)*1.05
 }
 
 func (v *Viewer) collectAsyncImageLoads() {
@@ -161,13 +218,19 @@ func (v *Viewer) promotePendingHighResImages() {
 			v.pendingHighRes[i] = nil
 			continue
 		}
+		// The screen-sized preview is already as sharp as the display while
+		// the image is fitted or zoomed out. Keep the request pending and
+		// decode the full image only once the user zooms past the preview.
+		if !v.needsHigherResolution(pending.slot, pending.loaded) {
+			continue
+		}
 		if !v.tryBackgroundDecode() {
 			continue
 		}
 		v.pendingHighRes[i] = nil
 		go func(pending *pendingHighResImage) {
 			decoded, err := pending.loadFull()
-			<-v.decodeSlots
+			v.releaseBackgroundDecode()
 			v.highResResults <- highResImageResult{
 				slot: pending.slot, loaded: pending.loaded, decoded: decoded, err: err,
 			}
@@ -305,9 +368,10 @@ func (v *Viewer) applyLoadedImage(slot asyncImageSlot, loaded *imagedata.LoadedI
 	// Persist the previous image's state when a new image is applied. Changes
 	// made while viewing the current image remain in memory until this point
 	// or until the application closes.
-	_ = saveImageViewStates(v.imageViewStates)
-	savedView, hasSavedView := v.imageViewStates[imageViewStateKey(loaded.FilePath)]
-	sessionView, hasSessionView := v.sessionImageViews[imageViewStateKey(loaded.FilePath)]
+	_ = saveImageViewStates(v.imageViewStates, v.imageViewStatesDirty)
+	loadedKey := imageViewStateKey(loaded.FilePath)
+	savedView, hasSavedView := v.imageViewStates[loadedKey]
+	sessionView, hasSessionView := v.sessionImageViews[loadedKey]
 	restoreSessionView := slot == asyncImageSlotA && resetView && hasSessionView && sessionView.Zoom > 0
 	var oldLoaded *imagedata.LoadedImage
 	if resetView {
@@ -434,7 +498,12 @@ func (v *Viewer) rememberCurrentImageView() {
 	}
 	// targetView contains the final user-requested transform while an
 	// animation is in progress, which is the state to restore later.
-	key := imageViewStateKey(v.imageA.FilePath)
+	// Update runs this every frame: hash the path only when the image changes.
+	if v.currentViewKeyPath != v.imageA.FilePath {
+		v.currentViewKeyPath = v.imageA.FilePath
+		v.currentViewKey = imageViewStateKey(v.imageA.FilePath)
+	}
+	key := v.currentViewKey
 	state := v.targetView
 	if v.sessionImageViews == nil {
 		v.sessionImageViews = make(map[string]sessionImageView)
@@ -456,6 +525,7 @@ func (v *Viewer) rememberCurrentImageView() {
 	if imageViewStateIsDefault(state) {
 		if _, exists := v.imageViewStates[key]; exists {
 			delete(v.imageViewStates, key)
+			v.markImageViewStateDirty(key)
 		}
 		return
 	}
@@ -463,6 +533,14 @@ func (v *Viewer) rememberCurrentImageView() {
 		return
 	}
 	v.imageViewStates[key] = state
+	v.markImageViewStateDirty(key)
+}
+
+func (v *Viewer) markImageViewStateDirty(key string) {
+	if v.imageViewStatesDirty == nil {
+		v.imageViewStatesDirty = make(map[string]bool)
+	}
+	v.imageViewStatesDirty[key] = true
 }
 
 func imageViewStateIsDefault(state render.View) bool {

@@ -11,7 +11,11 @@ import (
 
 const minimumGIFFrameDelay = 10 * time.Millisecond
 
-func decodeGIF(reader io.Reader, fileName, filePath string, maxDimension int, exif []EXIFTag) (*DecodedImage, error) {
+func decodeGIF(reader io.Reader, fileName, filePath string, options decodeOptions, exif []EXIFTag) (*DecodedImage, error) {
+	maxDimension := options.maxDimension
+	if options.firstFrameOnly && options.config != nil {
+		return decodeGIFFirstFrame(reader, fileName, filePath, options, exif)
+	}
 	decoded, err := gif.DecodeAll(reader)
 	if err != nil {
 		return nil, err
@@ -47,6 +51,27 @@ func decodeGIF(reader io.Reader, fileName, filePath string, maxDimension int, ex
 			result.AnimationPreviewFrames[i] = makePreview(frame, maxDimension)
 		}
 		result.Preview = result.AnimationPreviewFrames[0]
+	}
+	return result, nil
+}
+
+// decodeGIFFirstFrame avoids decoding and composing every frame when only a
+// still image is needed (thumbnails).
+func decodeGIFFirstFrame(reader io.Reader, fileName, filePath string, options decodeOptions, exif []EXIFTag) (*DecodedImage, error) {
+	frame, err := gif.Decode(reader)
+	if err != nil {
+		return nil, err
+	}
+	width, height := options.config.Width, options.config.Height
+	canvas := image.NewRGBA(image.Rect(0, 0, width, height))
+	draw.Draw(canvas, frame.Bounds(), frame, frame.Bounds().Min, draw.Over)
+	result := &DecodedImage{
+		FileName: fileName, FilePath: filePath, DecodeMethod: "image/gif",
+		Width: width, Height: height, HasTransparency: true, EXIF: exif,
+		Image: canvas,
+	}
+	if options.maxDimension > 0 {
+		result.Preview = makePreview(canvas, options.maxDimension)
 	}
 	return result, nil
 }
