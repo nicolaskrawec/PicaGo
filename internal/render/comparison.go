@@ -25,7 +25,7 @@ func DrawComparisonImage(screen *ebiten.Image, imageA, imageB *imagedata.LoadedI
 	rectA := ImageRectForView(windowWidth, windowHeight, imageA.Width, imageA.Height, view)
 	rectB := compareRectForView(rectA, imageA.Width, imageA.Height, imageB.Width, imageB.Height, view)
 	if showShadow && !imageB.HasTransparency {
-		drawShadow(screen, imageB.Width, imageB.Height, windowWidth, windowHeight, rectB, view)
+		drawShadow(screen, imageB.Width, imageB.Height, rectB, view)
 	}
 	drawTexture(screen, imageB.GPUTexture, rectB, view.FlipHorizontal, view.FlipVertical, view.RotationAngle, view.MirrorScaleX, view.MirrorScaleY, view.Alpha, view.Gamma, view.Exposure, view.Contrast)
 }

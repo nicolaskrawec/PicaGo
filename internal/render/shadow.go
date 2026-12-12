@@ -18,35 +18,37 @@ type imageFrameShadow struct {
 
 var shadowCache imageFrameShadow
 
-func drawShadow(screen *ebiten.Image, imageWidth, imageHeight, windowWidth, windowHeight int, rect stdimage.Rectangle, view View) {
+// The shadow is built once for the photo's proportions at a reference size,
+// then scaled to the photo on screen. Its margin and corner radius are
+// proportional to the photo, and it is only a soft gradient, so scaling it up
+// is invisible. Resizing the window or zooming then only changes the drawing
+// transform instead of rebuilding a screen-sized texture on the CPU.
+const (
+	shadowReferenceShortSide = 512
+	shadowReferenceMaxSide   = 2048
+)
+
+func drawShadow(screen *ebiten.Image, imageWidth, imageHeight int, rect stdimage.Rectangle, view View) {
 	shadowAlpha := clampAlpha(view.Alpha)
 	if shadowAlpha <= 0 {
 		return
 	}
 
-	if imageWidth <= 0 || imageHeight <= 0 || windowWidth <= 0 || windowHeight <= 0 || rect.Empty() {
+	if imageWidth <= 0 || imageHeight <= 0 || view.Zoom <= 0 || rect.Empty() {
 		return
 	}
 
-	fitZoom := FitZoom(windowWidth, windowHeight, imageWidth, imageHeight)
-	baseRect := ImageRect(windowWidth, windowHeight, imageWidth, imageHeight, fitZoom, 0, 0)
-	baseWidth := baseRect.Dx()
-	baseHeight := baseRect.Dy()
-	if baseWidth <= 0 || baseHeight <= 0 {
-		return
-	}
-
-	spread := shadowSpread(baseWidth, baseHeight)
+	referenceWidth, referenceHeight := shadowReferenceSize(imageWidth, imageHeight)
+	spread := shadowSpread(referenceWidth, referenceHeight)
 	radius := spread * 2
-	shadowCache.update(baseWidth, baseHeight, spread, radius)
+	shadowCache.update(referenceWidth, referenceHeight, spread, radius)
 	if shadowCache.img == nil {
 		return
 	}
 
-	imageScale := view.Zoom / fitZoom
-	if imageScale <= 0 {
-		return
-	}
+	// The shadow's inner rectangle covers the photo at its drawn size.
+	scaleX := float64(imageWidth) * view.Zoom / float64(referenceWidth)
+	scaleY := float64(imageHeight) * view.Zoom / float64(referenceHeight)
 	options := &ebiten.DrawImageOptions{}
 	options.Filter = ebiten.FilterLinear
 	options.ColorScale.ScaleAlpha(float32(shadowAlpha))
@@ -66,10 +68,20 @@ func drawShadow(screen *ebiten.Image, imageWidth, imageHeight, windowWidth, wind
 		mirrorY = view.MirrorScaleY
 	}
 	options.GeoM.Translate(-shadowWidth/2, -shadowHeight/2)
-	options.GeoM.Scale(imageScale*mirrorX, imageScale*mirrorY)
+	options.GeoM.Scale(scaleX*mirrorX, scaleY*mirrorY)
 	options.GeoM.Rotate(view.RotationAngle * math.Pi / 2)
 	options.GeoM.Translate(float64(rect.Min.X+rect.Max.X)/2, float64(rect.Min.Y+rect.Max.Y)/2)
 	screen.DrawImage(shadowCache.img, options)
+}
+
+// shadowReferenceSize returns the size, with the photo's proportions, at
+// which its shadow is built: the short side is shadowReferenceShortSide unless
+// the long side would exceed shadowReferenceMaxSide (panoramas).
+func shadowReferenceSize(imageWidth, imageHeight int) (int, int) {
+	shortSide := float64(min(imageWidth, imageHeight))
+	longSide := float64(max(imageWidth, imageHeight))
+	scale := math.Min(shadowReferenceShortSide/shortSide, shadowReferenceMaxSide/longSide)
+	return max(1, int(math.Round(float64(imageWidth)*scale))), max(1, int(math.Round(float64(imageHeight)*scale)))
 }
 
 func (s *imageFrameShadow) update(w, h, spread, radius int) {

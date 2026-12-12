@@ -69,7 +69,7 @@ func DrawImage(screen *ebiten.Image, loaded *imagedata.LoadedImage, windowWidth,
 
 	rect := ImageRectForView(windowWidth, windowHeight, loaded.Width, loaded.Height, view)
 	if showShadow && !loaded.HasTransparency {
-		drawShadow(screen, loaded.Width, loaded.Height, windowWidth, windowHeight, rect, view)
+		drawShadow(screen, loaded.Width, loaded.Height, rect, view)
 	}
 	rotationAngle := view.RotationAngle
 	drawTexture(screen, loaded.GPUTexture, rect, view.FlipHorizontal, view.FlipVertical, rotationAngle, view.MirrorScaleX, view.MirrorScaleY, view.Alpha, view.Gamma, view.Exposure, view.Contrast)
