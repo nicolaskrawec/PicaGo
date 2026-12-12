@@ -19,6 +19,7 @@ func (v *Viewer) Update() error {
 	v.rememberCurrentImageView()
 	v.collectAsyncImageLoads()
 	v.collectNavigationScan()
+	v.updateFolderWatch()
 	v.collectHighResolutionImages()
 	v.collectPrefetchedImages()
 	v.collectThumbnails()

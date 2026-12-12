@@ -276,6 +276,15 @@ type Viewer struct {
 	// pendingNavigationStep accumulates arrow presses received while the
 	// current folder is still being listed.
 	pendingNavigationStep int
+	// folderWatch reports changes to the folder of the displayed photo; see
+	// folder_refresh.go.
+	folderWatch          *folderWatch
+	folderRefreshPending bool
+	folderRefreshResults chan navigationScanResult
+	// Paths whose file changed while a decode was running for them: the
+	// result of that decode is discarded.
+	thumbnailStale map[string]bool
+	prefetchStale  map[string]bool
 	// Physical pixels per logical pixel, horizontally and vertically, as
 	// chosen by the last Layout call. Zero means 1.
 	screenScaleX          float64
