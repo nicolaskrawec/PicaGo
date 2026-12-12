@@ -246,7 +246,8 @@ func (v *Viewer) loadNavigationImage(nextPath string) {
 
 // openDroppedFolder lists a dropped folder in the background and opens its
 // first image once the listing is ready. Reading a large or network folder
-// on the main thread would freeze the window.
+// on the main thread would freeze the window. A nil fsys means dir is a real
+// path on disk.
 func (v *Viewer) openDroppedFolder(fsys fs.FS, dir string, animate bool) {
 	mode := v.currentImageSortMode(dir)
 	// Date sorts read file metadata, and capture-date sorting opens every
@@ -523,7 +524,11 @@ func (v *Viewer) collectNavigationScan() {
 		v.navigationImages = result.images
 		v.stopThumbnailAnimation()
 		if request != nil && len(result.images) > 0 {
-			v.startAsyncImageFSLoad(request.fsys, result.images[0], asyncImageSlotA, true, request.animate)
+			if request.fsys == nil {
+				v.startAsyncImageFileLoad(result.images[0], asyncImageSlotA, true, request.animate)
+			} else {
+				v.startAsyncImageFSLoad(request.fsys, result.images[0], asyncImageSlotA, true, request.animate)
+			}
 			if request.mode != request.initialMode {
 				v.startNavigationScan(request.fsys, request.dir, request.mode)
 			}

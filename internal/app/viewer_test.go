@@ -4,6 +4,8 @@ import (
 	"bytes"
 	"image"
 	"math"
+	"os"
+	"path/filepath"
 	"testing"
 	"testing/fstest"
 	"time"
@@ -423,6 +425,35 @@ func TestDroppedFolderNavigationIncludesOnlyDirectImages(t *testing.T) {
 	paths, current, err := v.navigationImagePaths("album/z.png")
 	if err != nil || current != 1 || len(paths) != 2 {
 		t.Fatalf("dropped navigation paths = %v, current = %d, err = %v", paths, current, err)
+	}
+}
+
+func TestDroppedRealFolderNavigatesLikeCommandLine(t *testing.T) {
+	dir := t.TempDir()
+	for _, name := range []string{"z.png", "a.jpg", "notes.txt"} {
+		if err := os.WriteFile(filepath.Join(dir, name), nil, 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	v := Viewer{
+		folderSortModes:  make(map[string]imageSortMode),
+		imageLoadResults: make(chan asyncImageResult, 1),
+		decodeSlots:      make(chan struct{}, 1),
+	}
+
+	v.openDroppedFolder(nil, dir, false)
+	deadline := time.Now().Add(5 * time.Second)
+	for v.droppedFolderOpen != nil && time.Now().Before(deadline) {
+		v.collectNavigationScan()
+		time.Sleep(time.Millisecond)
+	}
+	if v.pendingImageLoadAID == 0 || v.loadingImageName != "a.jpg" {
+		t.Fatalf("first image was not opened after listing (loading %q)", v.loadingImageName)
+	}
+	paths, current, err := v.navigationImagePaths(filepath.Join(dir, "z.png"))
+	want := []string{filepath.Join(dir, "a.jpg"), filepath.Join(dir, "z.png")}
+	if err != nil || current != 1 || len(paths) != 2 || paths[0] != want[0] || paths[1] != want[1] {
+		t.Fatalf("navigation paths = %v, current = %d, err = %v, want %v", paths, current, err, want)
 	}
 }
 
