@@ -87,17 +87,41 @@ func physicalView(view render.View, sx, sy float64) render.View {
 	return view
 }
 
-// uiLayerFor returns a cleared logical-size layer for the interface.
+// uiLayerFor returns a cleared logical-size layer for the interface. The
+// texture behind it only grows, in steps of uiLayerStep, and the layer is a
+// sub-image of it: dragging a window edge then reuses one texture instead of
+// allocating a screen-sized one every frame.
 func (v *Viewer) uiLayerFor(width, height int) *ebiten.Image {
+	allocatedWidth, allocatedHeight := 0, 0
 	if v.uiLayer != nil {
 		bounds := v.uiLayer.Bounds()
-		if bounds.Dx() == width && bounds.Dy() == height {
-			v.uiLayer.Clear()
-			return v.uiLayer
-		}
-		v.uiLayer.Deallocate()
+		allocatedWidth, allocatedHeight = bounds.Dx(), bounds.Dy()
 	}
-	// A screen-sized layer: keep it off the texture atlas.
-	v.uiLayer = ebiten.NewImageWithOptions(image.Rect(0, 0, width, height), &ebiten.NewImageOptions{Unmanaged: true})
-	return v.uiLayer
+	newWidth, newHeight := uiLayerAllocation(allocatedWidth, allocatedHeight, width, height)
+	if newWidth != allocatedWidth || newHeight != allocatedHeight {
+		if v.uiLayer != nil {
+			v.uiLayer.Deallocate()
+		}
+		// A screen-sized layer: keep it off the texture atlas.
+		v.uiLayer = ebiten.NewImageWithOptions(image.Rect(0, 0, newWidth, newHeight), &ebiten.NewImageOptions{Unmanaged: true})
+	}
+	layer := v.uiLayer.SubImage(image.Rect(0, 0, width, height)).(*ebiten.Image)
+	layer.Clear()
+	return layer
+}
+
+const uiLayerStep = 256
+
+// uiLayerAllocation returns the texture size for a width x height layer,
+// keeping the current texture when it is large enough and not more than four
+// times the needed area.
+func uiLayerAllocation(allocatedWidth, allocatedHeight, width, height int) (int, int) {
+	fits := allocatedWidth >= width && allocatedHeight >= height
+	if fits && allocatedWidth*allocatedHeight <= 4*width*height {
+		return allocatedWidth, allocatedHeight
+	}
+	roundUp := func(n int) int {
+		return (max(n, 1) + uiLayerStep - 1) / uiLayerStep * uiLayerStep
+	}
+	return roundUp(width), roundUp(height)
 }

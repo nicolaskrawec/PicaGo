@@ -10,6 +10,8 @@ import (
 	"testing/fstest"
 	"time"
 
+	"github.com/hajimehoshi/ebiten/v2"
+
 	"github.com/nicolaskrawec/PicaGo/internal/compare"
 	"github.com/nicolaskrawec/PicaGo/internal/i18n"
 	imagedata "github.com/nicolaskrawec/PicaGo/internal/image"
@@ -454,6 +456,43 @@ func TestDroppedRealFolderNavigatesLikeCommandLine(t *testing.T) {
 	want := []string{filepath.Join(dir, "a.jpg"), filepath.Join(dir, "z.png")}
 	if err != nil || current != 1 || len(paths) != 2 || paths[0] != want[0] || paths[1] != want[1] {
 		t.Fatalf("navigation paths = %v, current = %d, err = %v, want %v", paths, current, err, want)
+	}
+}
+
+func TestUILayerAllocationReusesTextureWhileResizing(t *testing.T) {
+	tests := []struct {
+		allocatedWidth, allocatedHeight int
+		width, height                   int
+		wantWidth, wantHeight           int
+	}{
+		{0, 0, 1000, 700, 1024, 768},
+		{1024, 768, 1010, 720, 1024, 768},
+		{1024, 768, 900, 600, 1024, 768},
+		{1024, 768, 1030, 700, 1280, 768},
+		{2560, 1536, 640, 480, 768, 512},
+	}
+	for _, test := range tests {
+		width, height := uiLayerAllocation(test.allocatedWidth, test.allocatedHeight, test.width, test.height)
+		if width != test.wantWidth || height != test.wantHeight {
+			t.Errorf("uiLayerAllocation(%d, %d, %d, %d) = %d, %d, want %d, %d",
+				test.allocatedWidth, test.allocatedHeight, test.width, test.height, width, height, test.wantWidth, test.wantHeight)
+		}
+	}
+}
+
+func TestFinalScreenCovered(t *testing.T) {
+	screen := image.Rect(0, 0, 1000, 800)
+	var identity ebiten.GeoM
+	if !finalScreenCovered(screen, image.Rect(0, 0, 1000, 800), identity) {
+		t.Error("a frame of the window size does not cover the window")
+	}
+	if finalScreenCovered(screen, image.Rect(0, 0, 990, 800), identity) {
+		t.Error("a narrower frame covers the window")
+	}
+	var centered ebiten.GeoM
+	centered.Translate(5, 0)
+	if finalScreenCovered(screen, image.Rect(0, 0, 990, 800), centered) {
+		t.Error("a centered narrower frame covers the window")
 	}
 }
 

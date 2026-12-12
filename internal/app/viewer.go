@@ -3,6 +3,7 @@ package app
 import (
 	"context"
 	"fmt"
+	"image"
 	"image/color"
 	"io"
 	"io/fs"
@@ -174,6 +175,7 @@ type Viewer struct {
 	compareMaskAlpha             float64
 	circleBorderOpacity          float64
 	showShadow                   bool
+	finalScreenBackground        color.RGBA
 	showHelp                     bool
 	showEXIF                     bool
 	compareMask                  compareMaskMode
@@ -402,6 +404,8 @@ func (v *Viewer) Draw(screen *ebiten.Image) {
 	case backgroundWhite:
 		background = color.RGBA{255, 255, 255, 255}
 	}
+	setWindowBackgroundColor(background)
+	v.finalScreenBackground = background
 	screen.Fill(background)
 	if v.usesDesktopBackground() {
 		drawDesktopBackdrop(screen, v.desktopBackdrop)
@@ -789,6 +793,26 @@ func drawCornerHints(screen *ebiten.Image, windowWidth, windowHeight int, showTo
 		ebitenutil.DebugPrintAt(screen, "G", windowWidth-16, windowHeight-20)
 	}
 
+}
+
+// DrawFinalScreen implements ebiten.FinalScreenDrawer. Ebitengine fills the
+// window with black before drawing the frame onto it. While the window is
+// resized, the frame can be a step smaller than the window, which showed a
+// black strip along the growing edges: fill that strip with the background.
+func (v *Viewer) DrawFinalScreen(screen ebiten.FinalScreen, offscreen *ebiten.Image, geoM ebiten.GeoM) {
+	if !finalScreenCovered(screen.Bounds(), offscreen.Bounds(), geoM) {
+		screen.Fill(v.finalScreenBackground)
+	}
+	ebiten.DefaultDrawFinalScreen(screen, offscreen, geoM)
+}
+
+// finalScreenCovered reports whether the frame, placed by geoM, covers the
+// whole window.
+func finalScreenCovered(screenBounds, offscreenBounds image.Rectangle, geoM ebiten.GeoM) bool {
+	left, top := geoM.Apply(float64(offscreenBounds.Min.X), float64(offscreenBounds.Min.Y))
+	right, bottom := geoM.Apply(float64(offscreenBounds.Max.X), float64(offscreenBounds.Max.Y))
+	return left <= float64(screenBounds.Min.X) && top <= float64(screenBounds.Min.Y) &&
+		right >= float64(screenBounds.Max.X) && bottom >= float64(screenBounds.Max.Y)
 }
 
 func (v *Viewer) Layout(outsideWidth, outsideHeight int) (int, int) {
