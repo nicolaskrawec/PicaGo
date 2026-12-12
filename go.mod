@@ -4,6 +4,7 @@ go 1.26.4
 
 require (
 	github.com/bep/imagemeta v1.0.0
+	github.com/fsnotify/fsnotify v1.10.1
 	github.com/gen2brain/jpegn v0.6.1
 	github.com/hajimehoshi/ebiten/v2 v2.10.6
 	golang.org/x/image v0.45.0

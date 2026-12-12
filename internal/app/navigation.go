@@ -510,6 +510,8 @@ func (v *Viewer) collectNavigationScan() {
 	}
 	select {
 	case result := <-v.navigationScanResults:
+		refresh := v.folderRefreshResults == v.navigationScanResults
+		v.folderRefreshResults = nil
 		pendingStep := v.pendingNavigationStep
 		v.cancelNavigationScan()
 		if request != nil {
@@ -521,7 +523,11 @@ func (v *Viewer) collectNavigationScan() {
 			}
 			return
 		}
-		v.navigationImages = result.images
+		images := result.images
+		if refresh && v.imageA != nil {
+			images = keepCurrentImage(v.navigationImages, images, v.imageA.FilePath)
+		}
+		v.navigationImages = images
 		v.stopThumbnailAnimation()
 		if request != nil && len(result.images) > 0 {
 			if request.fsys == nil {

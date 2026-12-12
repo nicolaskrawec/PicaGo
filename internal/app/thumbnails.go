@@ -423,6 +423,11 @@ func (v *Viewer) collectThumbnails() {
 		select {
 		case result := <-v.thumbnailResults:
 			delete(v.thumbnailInFlight, result.path)
+			if v.thumbnailStale[result.path] {
+				// The file changed during the decode: decode it again.
+				delete(v.thumbnailStale, result.path)
+				continue
+			}
 			if result.err != nil || result.image == nil {
 				v.thumbnailFailed[result.path] = true
 				continue

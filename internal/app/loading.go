@@ -280,6 +280,13 @@ func (v *Viewer) collectPrefetchedImages() {
 		select {
 		case result := <-v.prefetchResults:
 			delete(v.prefetchInFlight, result.path)
+			stale := v.prefetchStale[result.path]
+			delete(v.prefetchStale, result.path)
+			if stale && result.path != v.pendingPrefetchPath {
+				// The file changed during the decode: keep nothing from it.
+				result.decoded.Release()
+				continue
+			}
 			if result.err != nil && v.isWantedPrefetchPath(result.path) {
 				v.prefetchFailed[result.path] = true
 			}
