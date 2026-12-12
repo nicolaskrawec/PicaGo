@@ -129,6 +129,10 @@ type decodeOptions struct {
 	// keepNearFullSize keeps the original pixels instead of a preview when
 	// the image is less than twice maxDimension (see nearFullSizeDimension).
 	keepNearFullSize bool
+	// colorTransformRead says that colorTransform already holds the
+	// conversion to sRGB read from the file (nil when none is needed).
+	colorTransformRead bool
+	colorTransform     *colorTransform
 }
 
 // nearFullSizeDimension returns the preview size to decode for an image of
@@ -244,12 +248,22 @@ func decodeThumbnailOpened(open func() (fs.File, error), path string, maxDimensi
 		return nil, err
 	}
 	defer file.Close()
-	if seeker, ok := file.(io.ReadSeeker); ok && isJPEGFile(path) {
+	var transform *colorTransform
+	seeker, seekable := file.(io.ReadSeeker)
+	if seekable {
+		transform = readColorTransform(seeker, path)
+	}
+	if seekable && isJPEGFile(path) {
 		// Most cameras embed a small preview in the EXIF header: reading it
 		// avoids decoding (and, on a hard disk, reading) the whole photo.
 		// Accept it only when it is nearly as large as the requested size.
+		// It is stored in the color space of the photo.
 		if thumbnail, ok := embeddedJPEGThumbnail(seeker, config.Width, config.Height, maxDimension*3/4); ok {
-			return toPackedRGBA(makePreview(thumbnail, maxDimension)), nil
+			thumbnail = toPackedRGBA(makePreview(thumbnail, maxDimension))
+			if transform != nil {
+				transform.applyImage(thumbnail)
+			}
+			return thumbnail, nil
 		}
 		if _, err := seeker.Seek(0, io.SeekStart); err != nil {
 			return nil, err
@@ -257,6 +271,7 @@ func decodeThumbnailOpened(open func() (fs.File, error), path string, maxDimensi
 	}
 	decoded, err := decodeWithOptions(file, filepath.Base(path), path, decodeOptions{
 		maxDimension: maxDimension, skipEXIF: true, firstFrameOnly: true, config: &config,
+		colorTransformRead: seekable, colorTransform: transform,
 	})
 	if err != nil {
 		return nil, err
@@ -335,11 +350,24 @@ func decodeWithOptions(reader io.Reader, fileName, filePath string, options deco
 		options.maxDimension = nearFullSizeDimension(options.config.Width, options.config.Height, options.maxDimension)
 	}
 	var exif []EXIFTag
-	if !options.skipEXIF {
-		if seeker, ok := reader.(io.ReadSeeker); ok {
+	transform := options.colorTransform
+	if seeker, ok := reader.(io.ReadSeeker); ok {
+		if !options.skipEXIF {
 			exif = readEXIF(seeker, fileName)
 		}
+		if !options.colorTransformRead {
+			transform = readColorTransform(seeker, fileName)
+		}
 	}
+	decoded, err := decodeFormat(reader, fileName, filePath, options, exif)
+	if decoded != nil && transform != nil {
+		transform.applyToDecoded(decoded, options.maxDimension)
+	}
+	return decoded, err
+}
+
+// decodeFormat decodes the pixels with the decoder suited to the file type.
+func decodeFormat(reader io.Reader, fileName, filePath string, options decodeOptions, exif []EXIFTag) (*DecodedImage, error) {
 	if isJPEGFile(fileName) {
 		decoded, err := decodeJPEG(reader, fileName, filePath, options, exif)
 		if decoded != nil {
