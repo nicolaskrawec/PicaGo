@@ -10,6 +10,8 @@ import (
 	"testing/fstest"
 	"time"
 
+	"github.com/hajimehoshi/ebiten/v2"
+
 	"github.com/nicolaskrawec/PicaGo/internal/compare"
 	"github.com/nicolaskrawec/PicaGo/internal/i18n"
 	imagedata "github.com/nicolaskrawec/PicaGo/internal/image"
@@ -475,6 +477,22 @@ func TestUILayerAllocationReusesTextureWhileResizing(t *testing.T) {
 			t.Errorf("uiLayerAllocation(%d, %d, %d, %d) = %d, %d, want %d, %d",
 				test.allocatedWidth, test.allocatedHeight, test.width, test.height, width, height, test.wantWidth, test.wantHeight)
 		}
+	}
+}
+
+func TestFinalScreenCovered(t *testing.T) {
+	screen := image.Rect(0, 0, 1000, 800)
+	var identity ebiten.GeoM
+	if !finalScreenCovered(screen, image.Rect(0, 0, 1000, 800), identity) {
+		t.Error("a frame of the window size does not cover the window")
+	}
+	if finalScreenCovered(screen, image.Rect(0, 0, 990, 800), identity) {
+		t.Error("a narrower frame covers the window")
+	}
+	var centered ebiten.GeoM
+	centered.Translate(5, 0)
+	if finalScreenCovered(screen, image.Rect(0, 0, 990, 800), centered) {
+		t.Error("a centered narrower frame covers the window")
 	}
 }
 
