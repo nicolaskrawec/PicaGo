@@ -402,6 +402,7 @@ func (v *Viewer) Draw(screen *ebiten.Image) {
 	case backgroundWhite:
 		background = color.RGBA{255, 255, 255, 255}
 	}
+	setWindowBackgroundColor(background)
 	screen.Fill(background)
 	if v.usesDesktopBackground() {
 		drawDesktopBackdrop(screen, v.desktopBackdrop)

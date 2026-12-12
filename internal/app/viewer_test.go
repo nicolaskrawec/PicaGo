@@ -457,6 +457,27 @@ func TestDroppedRealFolderNavigatesLikeCommandLine(t *testing.T) {
 	}
 }
 
+func TestUILayerAllocationReusesTextureWhileResizing(t *testing.T) {
+	tests := []struct {
+		allocatedWidth, allocatedHeight int
+		width, height                   int
+		wantWidth, wantHeight           int
+	}{
+		{0, 0, 1000, 700, 1024, 768},
+		{1024, 768, 1010, 720, 1024, 768},
+		{1024, 768, 900, 600, 1024, 768},
+		{1024, 768, 1030, 700, 1280, 768},
+		{2560, 1536, 640, 480, 768, 512},
+	}
+	for _, test := range tests {
+		width, height := uiLayerAllocation(test.allocatedWidth, test.allocatedHeight, test.width, test.height)
+		if width != test.wantWidth || height != test.wantHeight {
+			t.Errorf("uiLayerAllocation(%d, %d, %d, %d) = %d, %d, want %d, %d",
+				test.allocatedWidth, test.allocatedHeight, test.width, test.height, width, height, test.wantWidth, test.wantHeight)
+		}
+	}
+}
+
 func TestLoadedImageResetPreservesMousePressLatch(t *testing.T) {
 	v := Viewer{
 		leftMouseDown:       true,
