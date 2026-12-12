@@ -52,12 +52,19 @@ func (v *Viewer) Update() error {
 		var droppedImages []string
 		var firstDroppedImage string
 		var droppedFolder string
+		// On desktops the entries carry their real path. Opening that path
+		// like a command-line argument makes the photo's folder navigable;
+		// browsers only give the virtual file system.
+		realPaths := make(map[string]string)
 		_ = fs.WalkDir(dropped, ".", func(path string, d fs.DirEntry, err error) error {
 			if err != nil {
 				return nil
 			}
 			if path == "." {
 				return nil
+			}
+			if absPather, ok := d.(ebiten.AbsPather); ok && absPather.AbsPath() != "" {
+				realPaths[path] = absPather.AbsPath()
 			}
 			if d.IsDir() {
 				if droppedFolder == "" {
@@ -76,20 +83,31 @@ func (v *Viewer) Update() error {
 			return nil
 		})
 
+		loadDropped := func(path string, slot asyncImageSlot, resetView, animateFit bool) {
+			if realPath := realPaths[path]; realPath != "" {
+				v.startAsyncImageFileLoad(realPath, slot, resetView, animateFit)
+				return
+			}
+			v.startAsyncImageFSLoad(dropped, path, slot, resetView, animateFit)
+		}
 		if len(droppedImages) >= 2 {
 			v.clearDroppedFolderNavigation()
 			v.prepareTwoImageDropComparison()
-			v.startAsyncImageFSLoad(dropped, droppedImages[0], asyncImageSlotA, true, animateImageA)
-			v.startAsyncImageFSLoad(dropped, droppedImages[1], asyncImageSlotB, false, false)
+			loadDropped(droppedImages[0], asyncImageSlotA, true, animateImageA)
+			loadDropped(droppedImages[1], asyncImageSlotB, false, false)
 		} else if firstDroppedImage != "" {
 			v.clearDroppedFolderNavigation()
 			if dropSlot == asyncImageSlotA {
-				v.startAsyncImageFSLoad(dropped, firstDroppedImage, asyncImageSlotA, true, animateImageA)
+				loadDropped(firstDroppedImage, asyncImageSlotA, true, animateImageA)
 			} else {
-				v.startAsyncImageFSLoad(dropped, firstDroppedImage, asyncImageSlotB, false, false)
+				loadDropped(firstDroppedImage, asyncImageSlotB, false, false)
 			}
 		} else if droppedFolder != "" {
-			v.openDroppedFolder(dropped, droppedFolder, animateImageA)
+			if realPath := realPaths[droppedFolder]; realPath != "" {
+				v.openDroppedFolder(nil, realPath, animateImageA)
+			} else {
+				v.openDroppedFolder(dropped, droppedFolder, animateImageA)
+			}
 		}
 	}
 
